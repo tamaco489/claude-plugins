@@ -1,0 +1,7 @@
+{
+  "config": {
+    "MD013": false
+  },
+  // CLAUDE.md に追記する節なので、先頭が # の見出しにならない
+  "ignores": ["plugins/gh-flow/templates/claude-md-section.md"]
+}

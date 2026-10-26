@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "tamaco489",
+  "owner": { "name": "tamaco489" },
+  "plugins": [
+    {
+      "name": "gh-flow",
+      "source": "./plugins/gh-flow",
+      "description": "コミット・Issue・PR の規約の検査と、作成を進めるスキル"
+    }
+  ]
+}
