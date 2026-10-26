@@ -1,0 +1,61 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-commit-message.py",
+            "statusMessage": "コミットメッセージを検査中"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-issue.py",
+            "statusMessage": "Issue の規約を検査中"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-pr.py",
+            "statusMessage": "PR の規約を検査中"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-session-url.py",
+            "statusMessage": "セッション URL の混入を検査中"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__github__.*|mcp__claude_ai_Mermaid_Chart__(create_pr|create_issue|push_file)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-session-url.py",
+            "statusMessage": "セッション URL の混入を検査中"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__github__issue_write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-issue.py",
+            "statusMessage": "Issue の規約を検査中"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__github__create_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-pr.py",
+            "statusMessage": "PR の規約を検査中"
+          }
+        ]
+      }
+    ]
+  }
+}
