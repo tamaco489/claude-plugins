@@ -122,8 +122,7 @@ def main():
     labels_path = root / LABELS_PATH
     if not labels_path.is_file():
         deny(
-            f"ラベルの表 {LABELS_PATH} がありません。"
-            "/gh-flow:setup を実行して作成してください。",
+            f"ラベルの表 {LABELS_PATH} がありません。/gh-flow:setup を実行して作成してください。",
             rules_text([]),
         )
     scopes = [label["name"] for label in read_labels(labels_path)]
@@ -154,8 +153,7 @@ def main():
     body = [line for line in lines if line.strip() and not TRAILER_RE.match(line.strip())]
     if not body:
         deny(
-            "本文がありません。subject の後に空行をあけて、"
-            "何が問題だったか・どう変更したかを書いてください。",
+            "本文がありません。subject の後に空行をあけて、何が問題だったか・どう変更したかを書いてください。",
             rules,
         )
 
@@ -164,8 +162,7 @@ def main():
             json.dumps(
                 {
                     "systemMessage": (
-                        f"subject が {len(subject)} 文字です "
-                        f"({MAX_SUBJECT_LEN} 文字以内が目安): {subject}"
+                        f"subject が {len(subject)} 文字です ({MAX_SUBJECT_LEN} 文字以内が目安): {subject}"
                     )
                 },
                 ensure_ascii=False,

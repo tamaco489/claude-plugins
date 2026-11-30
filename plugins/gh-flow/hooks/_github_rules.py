@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, NoReturn
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 RULES_DIR = PLUGIN_ROOT / "rules"
@@ -31,12 +32,12 @@ SLUG = r"[a-z0-9][a-z0-9-]*"
 BRANCH = re.compile(rf"^[a-z]+/(?:main-issue|sub-issue|issue)-\d+/{SLUG}$")
 
 
-def allow():
+def allow() -> NoReturn:
     print(json.dumps({}))
     sys.exit(0)
 
 
-def deny(reason: str, rules: str):
+def deny(reason: str, rules: str) -> NoReturn:
     print(
         json.dumps(
             {
@@ -150,7 +151,7 @@ def gh_args(command: str, subcommand: str) -> dict | None:
     except ValueError:
         return None
 
-    values = {}
+    values: dict[str, Any] = {}
     flags = {"--title": "title", "--body": "body", "--base": "base", "--head": "head"}
     for i, token in enumerate(tokens):
         if token in flags and i + 1 < len(tokens):
