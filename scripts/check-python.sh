@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# プラグインの Python (hooks とスキルのスクリプト) を静的に検査する。設定は pyproject.toml
+# プラグインの Python (hooks とスキルのスクリプト) を静的に検査し、回帰テスト (tests/) を流す。設定は pyproject.toml
 #
 # 次の 2 か所から呼ばれる。検査の中身とツールの版は、このファイルだけで持つ
 #   - .githooks/pre-commit (git commit の前)
@@ -65,11 +65,20 @@ check_executable() {
   fi
 }
 
+check_tests() {
+  # 回帰テストを、プラグインが動く最低の版の Python で流す。標準ライブラリの unittest だけを使う
+  # hook は、実際と同じく入力の JSON を標準入力に渡して、この Python の別のプロセスで実行する
+  # バイトコードを書かない (テストが実行する hooks の下に __pycache__ を作らないため)
+  PYTHONDONTWRITEBYTECODE=1 uv run --quiet --no-project --python "${MIN_PYTHON}" \
+    -m unittest discover --start-directory tests --top-level-directory tests
+}
+
 run "ruff check" uvx "ruff@${RUFF_VERSION}" check --output-format="${ruff_format}" .
 run "ruff format" uvx "ruff@${RUFF_VERSION}" format --check .
 run "mypy" uvx "mypy@${MYPY_VERSION}"
 run "compile on Python ${MIN_PYTHON}" check_compile
 run "hook scripts are executable" check_executable
+run "tests on Python ${MIN_PYTHON}" check_tests
 
 if [ "${#failed[@]}" -gt 0 ]; then
   echo >&2
