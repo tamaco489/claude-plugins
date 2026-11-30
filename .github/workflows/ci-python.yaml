@@ -1,6 +1,7 @@
 name: ci-python
 
-# プラグインの hooks とスキルのスクリプト (Python) を静的に検査する。設定は pyproject.toml
+# プラグインの hooks とスキルのスクリプト (Python) を静的に検査する。
+# 検査の中身とツールの版は scripts/check-python.sh にあり、git の pre-commit (.githooks/) と共有している
 
 on:
   pull_request:
@@ -9,6 +10,7 @@ on:
       # ruff format は Markdown の中の Python のコード例も整形の対象にする
       - "**.md"
       - pyproject.toml
+      - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
   push:
     branches: [main]
@@ -17,6 +19,7 @@ on:
       # ruff format は Markdown の中の Python のコード例も整形の対象にする
       - "**.md"
       - pyproject.toml
+      - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
 
 permissions:
@@ -25,13 +28,6 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  # 検査ツールのバージョン。上げるときは手元でも同じ版で通してから変える
-  RUFF_VERSION: "0.17.6"
-  MYPY_VERSION: "2.4.1"
-  # プラグインが動く最低の Python。pyproject.toml の target-version / python_version と揃える
-  MIN_PYTHON: "3.12"
 
 jobs:
   lint:
@@ -44,24 +40,5 @@ jobs:
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
-      - name: ruff check
-        run: uvx "ruff@${RUFF_VERSION}" check --output-format=github .
-
-      - name: ruff format
-        run: uvx "ruff@${RUFF_VERSION}" format --check .
-
-      - name: mypy
-        run: uvx "mypy@${MYPY_VERSION}"
-
-      # ruff と mypy は新しい構文を見落とすことがあるため、最低の版で実際にコンパイルする
-      - name: compile on the minimum Python
-        run: git ls-files -z '*.py' | xargs -0 uv run --no-project --python "${MIN_PYTHON}" -m py_compile
-
-      # hooks から直接実行するスクリプトは実行権限が要る (.claude/rules/plugins.md)
-      - name: hook scripts are executable
-        run: |
-          bad=$(git ls-files -s 'plugins/*/hooks/*.py' | awk '$1 != "100755" && $4 !~ /\/_/ {print $4}')
-          if [ -n "$bad" ]; then
-            echo "::error::実行権限がありません: $bad"
-            exit 1
-          fi
+      - name: check
+        run: scripts/check-python.sh

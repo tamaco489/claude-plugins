@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# プラグインの Python (hooks とスキルのスクリプト) を静的に検査する。設定は pyproject.toml
+#
+# 次の 2 か所から呼ばれる。検査の中身とツールの版は、このファイルだけで持つ
+#   - .githooks/pre-commit (git commit の前)
+#   - .github/workflows/ci-python.yaml (PR と main への push)
+#
+# 手元で直接流してもよい: scripts/check-python.sh
+# 検査するのは作業ツリーのファイル。commit に入れない変更が残っていても、それを含めて検査する
+#
+# 必要なもの: uv (ruff と mypy は uvx で、指定の版を取ってきて動かす)
+
+set -euo pipefail
+
+# 検査ツールの版。上げるときは、このファイルだけを変える
+RUFF_VERSION="0.17.6"
+MYPY_VERSION="2.4.1"
+# プラグインが動く最低の Python。pyproject.toml の target-version / python_version と揃える
+MIN_PYTHON="3.12"
+
+cd "$(git rev-parse --show-toplevel)"
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "uv が見つかりません。https://docs.astral.sh/uv/ の手順で入れてください。" >&2
+  exit 1
+fi
+
+# GitHub Actions では、ruff の指摘を PR の差分の上に出す
+ruff_format="full"
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  ruff_format="github"
+fi
+
+failed=()
+
+# 1 つが失敗しても残りを流し、最後にまとめて報告する (1 回で直すべきものをすべて見せるため)
+run() {
+  local name="$1"
+  shift
+  echo "==> ${name}"
+  if ! "$@"; then
+    failed+=("${name}")
+  fi
+}
+
+check_compile() {
+  # ruff と mypy は新しい構文を見落とすことがあるため、最低の版で実際にコンパイルする
+  git ls-files -z '*.py' | xargs -0 uv run --quiet --no-project --python "${MIN_PYTHON}" -m py_compile
+}
+
+check_executable() {
+  # hooks から直接実行するスクリプトは実行権限が要る。_ で始まるものは import する部品なので対象外
+  local bad
+  bad=$(git ls-files -s 'plugins/*/hooks/*.py' | awk '$1 != "100755" && $4 !~ /\/_/ {print $4}')
+  if [ -n "${bad}" ]; then
+    echo "実行権限がありません (chmod +x してから git add し直す):" >&2
+    echo "${bad}" >&2
+    return 1
+  fi
+}
+
+run "ruff check" uvx "ruff@${RUFF_VERSION}" check --output-format="${ruff_format}" .
+run "ruff format" uvx "ruff@${RUFF_VERSION}" format --check .
+run "mypy" uvx "mypy@${MYPY_VERSION}"
+run "compile on Python ${MIN_PYTHON}" check_compile
+run "hook scripts are executable" check_executable
+
+if [ "${#failed[@]}" -gt 0 ]; then
+  echo >&2
+  echo "失敗した検査: ${failed[*]}" >&2
+  echo "整形のずれは uvx ruff@${RUFF_VERSION} format . で直せる" >&2
+  exit 1
+fi
+
+echo
+echo "すべての検査が通りました"

@@ -36,7 +36,7 @@ tools: Bash, Read, Write, Edit, Glob, Grep
 - コミット、push、PR の作成
 - 対象のプラグインの外のファイルの変更。例外は次の 2 つで、変えたら報告に書く
   - プラグインを足す・名前を変えるときの `.claude-plugin/marketplace.json`
-  - Python のバージョンや検査ツールの版を変えると頼まれたときの `pyproject.toml` と `.github/workflows/ci-python.yaml`
+  - Python のバージョンや検査ツールの版を変えると頼まれたときの `pyproject.toml` と `scripts/check-python.sh`
 - `.claude/rules/` の変更。規約が足りない・食い違っていると思ったら、変えずに報告に書く
 - 動作確認で、AWS や GitHub を変更するコマンドを実際に実行すること。hook の確かめは、入力の JSON を標準入力に渡すだけで済む (コマンドは実行されない)
 - `rm -rf` (消すときは `rm -f`)
@@ -54,17 +54,9 @@ tools: Bash, Read, Write, Edit, Glob, Grep
 
 書き終えたら、次をすべて流し、出力を報告に入れる。
 
-1. 静的検査 (CI の `.github/workflows/ci-python.yaml` と同じもの)
-
-   ```sh
-   uvx ruff@0.17.6 check .
-   uvx ruff@0.17.6 format --check .
-   uvx mypy@2.4.1
-   git ls-files -z '*.py' | xargs -0 uv run --no-project --python 3.12 -m py_compile
-   git ls-files -s 'plugins/*/hooks/*.py'   # _ で始まらないものが 100755 か
-   ```
-
-   新しく作ったファイルは git にまだ無いため、`git ls-files` に出てこない。そのファイルは、パスを直接渡して同じことを確かめる
+1. 静的検査: `scripts/check-python.sh` (CI と git の pre-commit と同じもの)
+   - 新しく作ったファイルは、`git add` してから流す。コンパイルと実行権限の検査は、git が知っているファイルだけを見るため (`git add` は commit ではないので、してよい)
+   - 失敗したら、表示された検査を直して流し直す。整形のずれは `uvx ruff@<版> format .` で直す (版はスクリプトの先頭にある)
 
 2. 動作確認 (`.claude/rules/code/python.md` の「動作確認」)
    - 入力と期待する結果の表を、Python のスクリプトにして、まとめて流す。スクリプトと一時的なファイルは、リポジトリの外 (作業用の一時ディレクトリ) に置く
