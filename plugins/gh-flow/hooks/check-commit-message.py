@@ -23,6 +23,8 @@ from _github_rules import (
     deny,
     project_dir,
     read_labels,
+    read_payload,
+    text_value,
 )
 
 # スコープの候補はプロジェクトごとに違うため、形だけ見て labels.md と照合する
@@ -209,12 +211,12 @@ def extract_message(command: str, commit_pos: int, args: list[str]) -> str | Non
 
 
 def main():
-    try:
-        payload = json.load(sys.stdin)
-    except json.JSONDecodeError:
+    payload = read_payload()
+    # 想定外の形の入力は検査できないので通す
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
         allow()
 
-    command = payload.get("tool_input", {}).get("command", "")
+    command = text_value(payload.get("tool_input", {}), "command")
     # コマンドの先頭かシェルの区切りの直後にあるものだけを対象にする (文字列に含むだけの誤検知を避ける)
     commit_pos = commit_position(command)
     if commit_pos is None:

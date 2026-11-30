@@ -21,6 +21,7 @@ from _github_rules import (
     deny,
     gh_args,
     load_payload,
+    text_value,
 )
 
 RULES = f"規約: {RULES_DIR / 'issue.md'}, {TEMPLATES_DIR / 'ISSUE_TEMPLATE'}/"
@@ -74,10 +75,10 @@ def main():
     if tool == "mcp__github__issue_write":
         if args.get("method") != "create":
             allow()
-        check(args.get("title", ""), args.get("body", ""), bool(args.get("parent_issue_number")))
+        check(text_value(args, "title"), text_value(args, "body"), bool(args.get("parent_issue_number")))
 
     if tool == "Bash":
-        values = gh_args(args.get("command", ""), "issue")
+        values = gh_args(text_value(args, "command"), "issue")
         if values is None:
             allow()
         # --body-file の中身はここでは読めないので本文の検査を飛ばす

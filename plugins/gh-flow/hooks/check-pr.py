@@ -27,6 +27,7 @@ from _github_rules import (
     gh_args,
     load_payload_with_root,
     release_branch_enabled,
+    text_value,
 )
 
 RULES = f"規約: {RULES_DIR / 'pr-description.md'}, {TEMPLATES_DIR / 'PULL_REQUEST_TEMPLATE'}/"
@@ -94,15 +95,15 @@ def main():
 
     if tool == "mcp__github__create_pull_request":
         check(
-            args.get("title", ""),
-            args.get("body", ""),
-            args.get("head", ""),
-            args.get("base", ""),
+            text_value(args, "title"),
+            text_value(args, "body"),
+            text_value(args, "head"),
+            text_value(args, "base"),
             release_branch,
         )
 
     if tool == "Bash":
-        values = gh_args(args.get("command", ""), "pr")
+        values = gh_args(text_value(args, "command"), "pr")
         if values is None:
             allow()
         # --body-file の中身はここでは読めないので本文の検査を飛ばす

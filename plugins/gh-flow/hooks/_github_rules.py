@@ -3,6 +3,7 @@
 このファイル自体はフックではない。プラグインの rules/ の規約をコードに写したもの。
 """
 
+import io
 import json
 import os
 import re
@@ -76,7 +77,8 @@ def check_body(body, headings: list[str], rules: str):
 
 def project_dir(payload: dict) -> Path:
     """フックを実行したプロジェクトのルートを返す"""
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".")
+    cwd = payload.get("cwd")
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or (cwd if isinstance(cwd, str) else "") or ".")
 
 
 def release_branch_enabled(root: Path) -> bool:
@@ -85,8 +87,11 @@ def release_branch_enabled(root: Path) -> bool:
     設定が無い、または読めない場合は既定の True を返す。
     """
     try:
-        config = json.loads((root / CONFIG_PATH).read_text())
-    except (OSError, json.JSONDecodeError):
+        config = json.loads((root / CONFIG_PATH).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return True
+    # 辞書でない設定は、無い場合と同じに扱う
+    if not isinstance(config, dict):
         return True
     return config.get("release_branch", True) is not False
 
@@ -99,9 +104,14 @@ def read_labels(path: Path) -> list[dict]:
     """labels.md の表の行を {"name", "color", "description"} にして返す
 
     色は # を外した小文字の 6 桁、説明は表の「対象スコープ」の文言をそのまま返す。
+    読めない (UTF-8 でないなど) 場合は、表が無い場合と同じく空のリストを返す。
     """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
     labels = []
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         matched = LABEL_ROW.match(line)
         if matched:
             labels.append(
@@ -119,12 +129,32 @@ def load_payload() -> tuple[str, dict]:
     return tool, args
 
 
-def load_payload_with_root() -> tuple[str, dict, Path]:
+def read_payload() -> Any:
+    """標準入力の JSON を読む。読めない場合は通す
+
+    ロケールが UTF-8 でない環境でも日本語を読み書きできるよう、入出力を UTF-8 にする。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     try:
-        payload = json.load(sys.stdin)
-    except json.JSONDecodeError:
+        return json.loads(sys.stdin.buffer.read())
+    except (json.JSONDecodeError, UnicodeDecodeError):
         allow()
-    return payload.get("tool_name", ""), payload.get("tool_input", {}), project_dir(payload)
+
+
+def load_payload_with_root() -> tuple[str, dict, Path]:
+    payload = read_payload()
+    # 想定外の形の入力は検査できないので通す
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
+        allow()
+    return text_value(payload, "tool_name"), payload.get("tool_input", {}), project_dir(payload)
+
+
+def text_value(values: dict, key: str) -> str:
+    """文字列であるべき値を返す。無い、または文字列でない場合は空文字列にする"""
+    value = values.get(key, "")
+    return value if isinstance(value, str) else ""
 
 
 HEREDOC = re.compile(r"<<-?\s*'?\"?(\w+)'?\"?\n(.*?)\n\1", re.DOTALL)

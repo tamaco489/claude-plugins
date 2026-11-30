@@ -7,6 +7,7 @@
 含まれていれば permissionDecision: deny を返してやり直させる。
 """
 
+import io
 import json
 import re
 import shlex
@@ -91,12 +92,21 @@ def referenced_files(command: str) -> list[str]:
 
 
 def main():
+    # ロケールが UTF-8 でない環境でも日本語を読み書きできるよう、入出力を UTF-8 にする
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     try:
-        payload = json.load(sys.stdin)
-    except json.JSONDecodeError:
+        payload = json.loads(sys.stdin.buffer.read())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        allow()
+    # 想定外の形の入力は検査できないので通す
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
         allow()
 
     tool = payload.get("tool_name", "")
+    if not isinstance(tool, str):
+        tool = ""
     tool_input = payload.get("tool_input", {})
 
     if tool.startswith("mcp__github__") or tool in OTHER_GITHUB_TOOLS:
@@ -105,6 +115,8 @@ def main():
         allow()
 
     command = tool_input.get("command", "")
+    if not isinstance(command, str):
+        command = ""
     if not TARGET.search(command):
         allow()
 
@@ -115,7 +127,7 @@ def main():
         try:
             if PATTERN in Path(path).expanduser().read_text(encoding="utf-8"):
                 deny()
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, ValueError):
             continue
 
     allow()
