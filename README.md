@@ -50,32 +50,3 @@ fine-grained PAT を使う場合は、Repository access に `tamaco489/claude-pl
 claude plugin marketplace update tamaco489
 claude plugin update gh-flow@tamaco489
 ```
-
-## 開発
-
-ローカルのディレクトリを直接読み込んで試す。セッション中にファイルを変更したら `/reload-plugins` で反映する。
-
-```sh
-claude --plugin-dir ~/src/github.com/tamaco489/claude-plugins/plugins/gh-flow
-```
-
-マニフェストを検査する。
-
-```sh
-claude plugin validate .
-claude plugin validate plugins/gh-flow
-```
-
-- プラグインは 1 つの関心に 1 つにし、`plugins/<名前>/` に置いて `marketplace.json` に追記する
-- プラグイン同士でファイルを共有しない。インストール時はプラグイン単位でキャッシュにコピーされ、`../` で外を参照できないため
-- hooks から直接実行するスクリプトは実行権限を付ける。コミットの前に `git ls-files -s plugins/<名前>/hooks` でモードが `100755` であることを確かめる
-
-## コミットメッセージ
-
-```text
-<type>: <subject> (<スコープ>)
-```
-
-- type は gh-flow の [commit-types.md](plugins/gh-flow/rules/commit-types.md) に従う
-- スコープはプラグイン名 (`gh-flow`) にする。リポジトリ全体に関わる変更 (README.md、marketplace.json) は `repo` にする
-- Issue 番号は付けない
