@@ -12,6 +12,8 @@ on:
       - pyproject.toml
       - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
+      # Renovate の設定の移行の PR でも、必須の検査を走らせる
+      - renovate.json
       # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
       - .github/workflows/python-vulns.yaml
   push:
@@ -23,6 +25,8 @@ on:
       - pyproject.toml
       - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
+      # Renovate の設定の移行の PR でも、必須の検査を走らせる
+      - renovate.json
       # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
       - .github/workflows/python-vulns.yaml
 
