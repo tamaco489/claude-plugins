@@ -9,7 +9,7 @@
 > 2. **Python 3.12 で動く書き方にする。** 3.13 以降で入った構文や標準ライブラリの機能は使わない
 > 3. **hook の標準出力 (stdout) には、判定結果の JSON 以外を書かない。** デバッグの `print()` も書かない
 > 4. **hook は、想定外の入力で例外を出して落ちない。** 読めない入力は「通す」にする
-> 5. **書いたら、ruff・mypy と動作確認を通す** (「静的検査」「動作確認」の節)
+> 5. **書いたら、`scripts/check-python.sh` と動作確認を通す** (「静的検査」「動作確認」の節)
 
 ## このリポジトリの Python は何か
 
@@ -31,7 +31,7 @@
   - 例: 3.13 で入った標準ライブラリの関数、3.14 で入った構文 (テンプレート文字列 `t"..."` など)
 - 3.12 までにある書き方は使ってよい。むしろ積極的に使う
   - 例: `X | None` の型注釈、`match` 文、`list[str]` のような組み込み型の型注釈
-- バージョンは `pyproject.toml` (ruff の `target-version`、mypy の `python_version`) と、CI (`.github/workflows/ci-python.yaml` の `MIN_PYTHON`) で決めている。**変えるときは 3 か所を一緒に変える**
+- バージョンは `pyproject.toml` (ruff の `target-version`、mypy の `python_version`) と、`scripts/check-python.sh` の `MIN_PYTHON` で決めている。**変えるときは 3 か所を一緒に変える**
 
 ### 依存パッケージ
 
@@ -197,22 +197,28 @@ LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*(.+?)
 
 ## 静的検査
 
-CI (`.github/workflows/ci-python.yaml`) が、PR ごとに次を検査する。**PR を出す前に、手元で同じものを通す。** 設定は直下の `pyproject.toml` にある。
+**検査は `scripts/check-python.sh` 1 本にまとめてある。** 同じスクリプトを、次の 3 つの場面で使う。設定は直下の `pyproject.toml` にある。
 
-```sh
-uvx ruff@0.17.6 check .         # lint
-uvx ruff@0.17.6 format --check . # 整形 (ずれていたら --check を外して直す)
-uvx mypy@2.4.1                   # 型
-```
+| 場面                   | 呼び出し元                                    |
+| ---------------------- | --------------------------------------------- |
+| 手元で流す             | `scripts/check-python.sh` を直接実行          |
+| `git commit` の前      | `.githooks/pre-commit` (`github/workflow.md`) |
+| PR と `main` への push | CI (`.github/workflows/ci-python.yaml`)       |
 
-CI はほかに、次の 2 つも確かめる。
+検査するのは次の 5 つ。1 つが失敗しても残りを流し、最後に失敗したものをまとめて表示する。
 
-- Python 3.12 でコンパイルできること (3.13 以降の構文を使っていないか)
-- `plugins/*/hooks/` の、`_` で始まらない `.py` に実行権限があること
+| 検査                       | 確かめること                                                 |
+| -------------------------- | ------------------------------------------------------------ |
+| ruff check                 | lint (ルールは `pyproject.toml`)                             |
+| ruff format                | 整形。ずれていたら `uvx ruff@<版> format .` で直す           |
+| mypy                       | 型                                                           |
+| Python 3.12 でのコンパイル | 3.13 以降の構文を使っていないか                              |
+| hook の実行権限            | `plugins/*/hooks/` の、`_` で始まらない `.py` が `100755` か |
 
 - **ruff format は、Markdown の中の Python のコード例 (言語を `python` と書いたコードブロック) も整形の対象にする。** 規約やドキュメントにコード例を書いたときも、同じ検査を通す
+- コンパイルと実行権限の検査は、git が知っているファイル (`git ls-files`) だけを見る。新しく作ったファイルは、`git add` してから流す
 - `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く
-- ruff と mypy の版を上げるときは、CI の `env` とこのファイルのコマンドを一緒に変える
+- **ruff と mypy の版は `scripts/check-python.sh` の先頭だけで持つ。** 上げるときは、そこだけを変える
 
 ## 動作確認
 

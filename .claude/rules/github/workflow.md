@@ -14,6 +14,21 @@
 - 本文は「何が問題だったか → どう変更したか」の順で書く
 - 関係のない変更を 1 つのコミットに混ぜない。1 つのファイルに複数の変更が混ざっていても、内容ごとに分ける
 
+## コミットの前の検査
+
+`git commit` の前に、git の pre-commit フック (`.githooks/pre-commit`) が CI と同じ検査 (`scripts/check-python.sh`) を流す。
+`.py`・`.md`・`pyproject.toml` を含まない commit では検査しない。
+
+**clone したあとに 1 回だけ、フックを有効にする。** git はフックの場所をリポジトリに含めないため、clone ごとに必要になる。
+
+```sh
+git config core.hooksPath .githooks
+```
+
+- 有効になっているかは `git config --get core.hooksPath` で確かめる。`.githooks` と出なければ、上のコマンドを実行する
+- 検査に失敗すると commit が止まる。表示された検査を直し、`git add` し直してから commit する
+- **`git commit --no-verify` で検査を飛ばさない。** 直せない理由があるときは、commit せずにユーザーに伝える
+
 ## ブランチと PR
 
 - `main` へ直接コミットしない。ブランチを切り、PR を出してマージする
