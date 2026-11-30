@@ -21,7 +21,18 @@
     - heredoc の本文と、クォートの中の文字は区切りとして扱わない (文章の中の語を、コマンドと取り違えないため)
     - heredoc の本文は、開始の次の行から、区切りの語だけの行 (<<- なら先頭のタブを許す) の手前まで。
       終わりの行が無いものは heredoc として扱わず、中も調べる
-    - bash -c / sh -c に渡した文字列は、中身も同じように調べる
+    - env / sudo / timeout / nice / aws-vault exec / direnv exec などの前置きは、
+      オプションとその値、timeout の時間、aws-vault のプロファイル、direnv のディレクトリを読み飛ばして外す
+
+次の中身も、コマンドとして同じように調べる (入れ子は MAX_NESTED_DEPTH 段まで)
+    - bash / sh / zsh の -c (-lc などのまとめた形を含む) に渡した文字列
+    - bash / sh / zsh に -c 無しで渡した heredoc の本文とヒアストリング (<<< の後ろ)
+    - バッククォートのコマンド置換 (クォートの外とダブルクォートの中)、ダブルクォートの中の $(...)
+    - eval の引数をつないだ文字列
+    - find の -exec / -execdir / -ok / -okdir から ; か + までのコマンド
+    - bash / sh / zsh に渡したスクリプトのファイル名 (設定の deny_scripts と比べる)
+
+中身を文字として書いていないもの (eval "$CMD" など) は、判断できないので通す
 """
 
 import bisect
@@ -32,6 +43,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 CONFIG_PATH = Path(".claude/aws-guard.json")
 
@@ -56,8 +68,107 @@ BOTO3_OPERATION = re.compile(r"operation_name\s*=\s*(['\"])(\w+)\1")
 # run_script で通す aws_mcp のヘルパ (探すだけのもの)
 AWS_MCP_ALLOW = {"search_functions"}
 
-PREFIX_COMMANDS = {"env", "sudo", "time", "nohup", "command", "exec", "xargs"}
+CDK_COMMAND = "cdk"
+SAM_COMMAND = "sam"
+JUST_COMMAND = "just"
+AWS_COMMAND = "aws"
+DOCKER_COMMAND = "docker"
+DOCKER_PUSH = "push"
+# docker push と docker image push の両方で push を見つけるため、docker の後ろの先頭の 2 語を見る
+DOCKER_PUSH_WORDS = 2
+# terraform state rm などの state
+TERRAFORM_STATE = "state"
+# just のモジュールとレシピの区切り (infra::apply)
+JUST_MODULE_SEPARATOR = "::"
+
+
+class Prefix(NamedTuple):
+    """後ろのコマンドを実行するだけの前置き (sudo、timeout など) の引数の形"""
+
+    # 次の字句を値として取るオプション (-u root の -u)。--user=root や -n5 のように値を付けた形は 1 つの字句になる
+    value_options: frozenset[str] = frozenset()
+    # オプションの後ろ、コマンドの前に置く引数の数 (timeout 10 terraform apply の 10)
+    operands: int = 0
+    # 後ろのコマンドを実行するサブコマンド (aws-vault exec の exec)。空なら無い。
+    # ほかのサブコマンド (aws-vault list) は、後ろのコマンドを実行しないので前置きとして扱わない
+    subcommand: str = ""
+
+
+PREFIX_COMMANDS: dict[str, Prefix] = {
+    "env": Prefix(frozenset({"-u", "--unset", "-C", "--chdir"})),
+    "sudo": Prefix(
+        frozenset(
+            {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir"}
+            | {"-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-R", "--chroot"}
+        )
+    ),
+    "doas": Prefix(frozenset({"-u", "-C"})),
+    "time": Prefix(frozenset({"-f", "--format", "-o", "--output"})),
+    "nohup": Prefix(),
+    "command": Prefix(),
+    "builtin": Prefix(),
+    "exec": Prefix(frozenset({"-a"})),
+    "xargs": Prefix(
+        frozenset(
+            {"-I", "-L", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars", "-d", "--delimiter"}
+            | {"-E", "-a", "--arg-file", "--process-slot-var"}
+        )
+    ),
+    "nice": Prefix(frozenset({"-n", "--adjustment"})),
+    "timeout": Prefix(frozenset({"-s", "--signal", "-k", "--kill-after"}), operands=1),
+    "stdbuf": Prefix(frozenset({"-i", "--input", "-o", "--output", "-e", "--error"})),
+    "caffeinate": Prefix(frozenset({"-t", "-w"})),
+    "ionice": Prefix(frozenset({"-c", "--class", "-n", "--classdata"})),
+    "setsid": Prefix(),
+    # aws-vault exec <profile> [--] <コマンド>。値を取るオプションは、exec のもの (--duration、--region、
+    # --mfa-token) と全体のもの (--backend など)。https://github.com/99designs/aws-vault の
+    # cli/exec.go と cli/global.go で確かめた
+    "aws-vault": Prefix(
+        frozenset({"-d", "--duration", "--region", "-t", "--mfa-token", "--backend", "--prompt", "--keychain"})
+        | frozenset({"--secret-service-collection", "--pass-dir", "--pass-cmd", "--pass-prefix", "--file-dir"}),
+        operands=1,
+        subcommand="exec",
+    ),
+    # direnv exec <dir> <コマンド>
+    "direnv": Prefix(operands=1, subcommand="exec"),
+}
+# 前置きのオプションの終わり (sudo -- terraform apply)
+END_OF_OPTIONS = "--"
+# 環境変数の代入 (AWS_PROFILE=dev terraform apply の AWS_PROFILE=dev)
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SEPARATORS = set(";&|()")
+
+# 入れ子 (bash -c、eval、コマンド置換、シェルに渡す heredoc、find -exec) を調べる深さの上限。
+# これより深いものは調べずに通す (入れ子を重ねた入力で、時間がかからないようにするため)
+MAX_NESTED_DEPTH = 3
+
+# 中身をコマンドとして実行するシェル
+SHELL_COMMANDS = {"bash", "sh", "zsh"}
+# 文字列をコマンドとして実行させるシェルのオプション。-c と、-lc / -ec のようにまとめた形
+SHELL_COMMAND_OPTION = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+# ヒアストリング: bash <<< "terraform apply"、bash <<<"terraform apply"
+HERESTRING = "<<<"
+EVAL_COMMAND = "eval"
+FIND_COMMAND = "find"
+# find で、後ろのコマンドを実行するアクション
+FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
+# find のコマンドの終わりを、区切りの ; と区別するための印。NUL は入力から除くので、入力の文字と重ならない
+FIND_TERMINATOR_MARKER = "\x00find-end\x00"
+# find -exec の終わり: \; ';' ";" (区切りの ; と区別できるよう、字句に分ける前に印に置き換える)
+FIND_TERMINATOR = re.compile(r"(?<=\s)(?:\\;|';'|\";\")(?=\s|$)")
+FIND_TERMINATORS = {FIND_TERMINATOR_MARKER, ";", "+"}
+
+# コマンド置換の中で、バックスラッシュを外す文字 (`echo \`ls\`` の \` など)
+BACKTICK_ESCAPE = re.compile(r"\\([$`\\])")
+# ダブルクォートの中のコマンド置換の始まり: "$(terraform apply)"
+DOLLAR_PAREN = "$("
+
+# heredoc の開始 (<<EOF) を置き換える印。字句に分けた後で、どの本文かを引けるよう番号を入れる。
+# NUL はシェルのコマンドの文字列に現れないため入力から除き、入力の文字と重ならないようにする
+NUL = "\x00"
+HEREDOC_MARKER = "\x00heredoc{index}\x00"
+# 上の印の字句。1 つ目のグループが本文の番号
+HEREDOC_MARKER_TOKEN = re.compile(r"\x00heredoc(\d+)\x00")
 
 # heredoc の開始: <<EOF、<< EOF、<<'EOF'、<<"EOF"、<<\EOF、<<-EOF (<<< はヒアストリングなので含めない)
 # 1 つ目のグループは <<- の -、2 つ目は区切りの語 (クォートを外す前)
@@ -103,8 +214,19 @@ def heredoc_delimiter(word: str) -> str:
     return "".join(part.group(part.lastindex or 0) for part in HEREDOC_WORD_PART.finditer(word))
 
 
-def heredoc_spans(command: str) -> list[tuple[int, int]]:
-    """heredoc として取り除く範囲 (開始の <<EOF と、本文から終わりの行の改行まで) を、位置の順に返す
+class Heredoc(NamedTuple):
+    """入力の中の heredoc 1 つの位置"""
+
+    # 開始 (<<EOF) の範囲
+    operator: tuple[int, int]
+    # 本文の範囲 (終わりの行を含まない)
+    body: tuple[int, int]
+    # 終わりの行の、後ろの改行の次の位置
+    end: int
+
+
+def heredoc_spans(command: str) -> list[Heredoc]:
+    """heredoc の開始と本文、終わりの行の位置を、見つけた順に返す
 
     シェルと同じく、本文は開始の行の次の行から、区切りの語だけの行の手前まで。
     <<- のときは、終わりの行の先頭のタブを許す。同じ行に開始が複数あれば、本文は順に続く。
@@ -125,7 +247,7 @@ def heredoc_spans(command: str) -> list[tuple[int, int]]:
         exact_lines.setdefault(line, []).append(number)
         dash_lines.setdefault(line.lstrip(HEREDOC_DASH_INDENT), []).append(number)
 
-    spans: list[tuple[int, int]] = []
+    heredocs: list[Heredoc] = []
     number = 0
     while number < len(lines):
         body_line = number + 1
@@ -136,25 +258,134 @@ def heredoc_spans(command: str) -> list[tuple[int, int]]:
                 continue
             end_line = candidates[index]
             offset = line_starts[number]
-            spans.append((offset + start.start(), offset + start.end()))
-            # 終わりの行は、その後ろの改行まで除く
-            spans.append((line_starts[body_line], line_starts[end_line] + len(lines[end_line]) + 1))
+            heredocs.append(
+                Heredoc(
+                    operator=(offset + start.start(), offset + start.end()),
+                    body=(line_starts[body_line], line_starts[end_line]),
+                    # 終わりの行は、その後ろの改行まで除く
+                    end=line_starts[end_line] + len(lines[end_line]) + 1,
+                )
+            )
             body_line = end_line + 1
         # 本文と終わりの行は命令ではないので、開始を探さずに飛ばす
         number = body_line
+    return heredocs
+
+
+def replace_heredocs(command: str, bodies: list[str]) -> str:
+    """heredoc の開始 (<<EOF) を印 (HEREDOC_MARKER) に置き換え、本文と終わりの行を取り除く
+
+    本文は bodies の後ろに足し、印にはその番号を入れる。開始の行の残りは残す。
+    シェルに渡す heredoc の本文を、字句に分けた後で引けるようにするため。
+    """
+    edits: list[tuple[int, int, str]] = []
+    for heredoc in heredoc_spans(command):
+        marker = HEREDOC_MARKER.format(index=len(bodies))
+        bodies.append(command[heredoc.body[0] : heredoc.body[1]])
+        # 印が前後の文字とつながって 1 つの字句にならないよう、空白で挟む
+        edits.append((*heredoc.operator, f" {marker} "))
+        edits.append((heredoc.body[0], heredoc.end, ""))
     # 同じ行に開始が 2 つあると、2 つ目の開始は 1 つ目の本文より前にあるため、位置の順に並べ直す
-    return sorted(spans)
-
-
-def strip_heredocs(command):
-    """heredoc の開始 (<<EOF) と本文、終わりの行を取り除く (開始の行の残りは残す)"""
+    edits.sort()
     pieces: list[str] = []
     pos = 0
-    for start, end in heredoc_spans(command):
+    for start, end, text in edits:
         pieces.append(command[pos:start])
+        pieces.append(text)
         pos = end
     pieces.append(command[pos:])
     return "".join(pieces)
+
+
+def backtick_end(text: str, start: int) -> int:
+    """start から、バッククォートのコマンド置換を閉じる ` の位置を返す。無ければ -1
+
+    シェルと同じく、バックスラッシュの付いていない最初の ` で閉じる (クォートは見ない)。
+    """
+    i = start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == "`":
+            return i
+        i += 1
+    return -1
+
+
+def paren_end(text: str, start: int) -> int:
+    """start から、$( を閉じる ) の位置を返す。無ければ -1
+
+    中のクォートの中の括弧と、バックスラッシュを付けた括弧は数えない。
+    """
+    depth = 1
+    quote = ""
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def take_substitutions(text: str) -> tuple[str, list[str]]:
+    """コマンド置換を取り出し、取り出した後の文字列と、それぞれの中身を返す
+
+    取り出すのは、クォートの外とダブルクォートの中のバッククォート (`...`) と、ダブルクォートの中の $(...)。
+    クォートの外の $(...) は、( ) が区切りなのでそのまま調べられる。
+    シングルクォートの中と、バックスラッシュを付けたものは文字なので取り出さない。
+    """
+    outer: list[str] = []
+    inner: list[str] = []
+    quote = ""
+    # 閉じていない $( が続く入力で、毎回入力の最後まで探して時間が 2 乗に増えないよう、1 度失敗したら探さない
+    paren_failed = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            outer.append(text[i : i + 2])
+            i += 2
+            continue
+        elif ch == "`":
+            end = backtick_end(text, i + 1)
+            if end >= 0:
+                inner.append(BACKTICK_ESCAPE.sub(r"\1", text[i + 1 : end]))
+                i = end + 1
+                continue
+        elif quote:
+            if ch == quote:
+                quote = ""
+            elif not paren_failed and text.startswith(DOLLAR_PAREN, i):
+                end = paren_end(text, i + len(DOLLAR_PAREN))
+                if end >= 0:
+                    inner.append(text[i + len(DOLLAR_PAREN) : end])
+                    i = end + 1
+                    continue
+                paren_failed = True
+        elif ch in ("'", '"'):
+            quote = ch
+        outer.append(ch)
+        i += 1
+    return "".join(outer), inner
 
 
 def newlines_to_separators(command):
@@ -178,9 +409,9 @@ def newlines_to_separators(command):
     return "".join(out)
 
 
-def split_segments(command):
-    """クォートを考えて字句に分け、区切りの記号ごとに字句の並びを返す"""
-    text = newlines_to_separators(strip_heredocs(command))
+def split_segments(text):
+    """クォートを考えて字句に分け、区切りの記号ごとに字句の並びを返す (heredoc は取り除いた後の文字列を渡す)"""
+    text = newlines_to_separators(FIND_TERMINATOR.sub(FIND_TERMINATOR_MARKER, text))
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
     lexer.whitespace_split = True
     try:
@@ -200,15 +431,54 @@ def split_segments(command):
     return [s for s in segments if s]
 
 
+def command_name(token: str) -> str:
+    """/usr/bin/env のようなパスから、コマンドの名前 (env) を返す"""
+    return token.rsplit("/", 1)[-1]
+
+
+def skip_prefix_arguments(tokens: list[str], index: int, prefix: Prefix) -> int | None:
+    """前置きの後ろの、オプションとその値、サブコマンド、コマンドの前の引数を読み飛ばし、次の字句の位置を返す
+
+    オプションは、引数の前後どちらにあっても読み飛ばす (aws-vault exec prof --no-session -- terraform apply)。
+    サブコマンドが決まりと違うとき (aws-vault list) は、後ろのコマンドを実行しないので None を返す。
+    """
+    # 順に読み飛ばす語。サブコマンドはその文字と比べ、引数 (None) は何でもよい
+    expected: list[str | None] = [prefix.subcommand] if prefix.subcommand else []
+    expected += [None] * prefix.operands
+    options_ended = False
+    while index < len(tokens):
+        token = tokens[index]
+        if not options_ended and token.startswith("-"):
+            index += 1
+            if token == END_OF_OPTIONS:
+                options_ended = True
+            elif token in prefix.value_options:
+                index += 1
+            continue
+        if not expected:
+            break
+        word = expected.pop(0)
+        if word is not None and token != word:
+            return None
+        index += 1
+    return min(index, len(tokens))
+
+
 def strip_prefix(tokens):
-    """環境変数の代入 (A=b) と、env や sudo などの前置きを外す"""
+    """環境変数の代入 (A=b) と、env や sudo などの前置き (とそのオプション) を外す"""
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or tok in PREFIX_COMMANDS:
+        if ASSIGNMENT.match(tok):
             i += 1
             continue
-        break
+        prefix = PREFIX_COMMANDS.get(command_name(tok))
+        if prefix is None:
+            break
+        skipped = skip_prefix_arguments(tokens, i + 1, prefix)
+        if skipped is None:
+            break
+        i = skipped
     return tokens[i:]
 
 
@@ -222,8 +492,8 @@ def check_terraform(cmd, args):
         return None
     if words[0] in TERRAFORM_DENY:
         return f"{cmd} {words[0]}"
-    if words[0] == "state" and len(words) > 1 and words[1] in TERRAFORM_STATE_DENY:
-        return f"{cmd} state {words[1]}"
+    if words[0] == TERRAFORM_STATE and len(words) > 1 and words[1] in TERRAFORM_STATE_DENY:
+        return f"{cmd} {TERRAFORM_STATE} {words[1]}"
     return None
 
 
@@ -236,9 +506,9 @@ def check_subcommand(cmd, args, deny):
 
 def check_just(args, recipes):
     for word in non_flags(args):
-        recipe = word.split("::")[-1]
+        recipe = word.split(JUST_MODULE_SEPARATOR)[-1]
         if recipe in recipes:
-            return f"just {word}"
+            return f"{JUST_COMMAND} {word}"
     return None
 
 
@@ -257,44 +527,118 @@ def check_aws(args):
         return None
     if operation in AWS_ALLOW_BY_SERVICE.get(service, set()):
         return None
-    if service == "ecr" and operation == "get-login-password":
-        return None
-    if service == "sts" and operation.startswith("get-"):
-        return None
-    return f"aws {service} {operation}"
+    return f"{AWS_COMMAND} {service} {operation}"
 
 
-def check_segment(tokens, config, depth=0):
+def check_nested_command(command: str, config, depth: int, heredocs: list[str]) -> str | None:
+    """入れ子の文字列 (bash -c、eval、コマンド置換、シェルに渡す heredoc) を、1 段深くして調べる"""
+    if depth >= MAX_NESTED_DEPTH:
+        return None
+    return check_command(command, config, depth + 1, heredocs)
+
+
+def check_shell(args: list[str], config, depth: int, heredocs: list[str]) -> str | None:
+    """bash / sh / zsh の、-c の文字列、標準入力に渡す heredoc とヒアストリング、スクリプトのファイル名を調べる"""
+    for index, arg in enumerate(args):
+        if SHELL_COMMAND_OPTION.fullmatch(arg):
+            # -c の後ろの、オプションでない最初の引数が実行する文字列。標準入力は命令として読まない
+            command = next((a for a in args[index + 1 :] if not a.startswith("-")), None)
+            return None if command is None else check_nested_command(command, config, depth, heredocs)
+
+    for index, arg in enumerate(args):
+        if command_name(arg) in config["scripts"]:
+            return arg
+        body = None
+        marker = HEREDOC_MARKER_TOKEN.fullmatch(arg)
+        if marker and int(marker.group(1)) < len(heredocs):
+            body = heredocs[int(marker.group(1))]
+        elif arg == HERESTRING and index + 1 < len(args):
+            body = args[index + 1]
+        elif arg.startswith(HERESTRING):
+            body = arg[len(HERESTRING) :]
+        if body is not None:
+            found = check_nested_command(body, config, depth, heredocs)
+            if found:
+                return found
+    return None
+
+
+def find_exec_commands(args: list[str]) -> list[list[str]]:
+    """find の引数から、-exec などで実行するコマンドの字句の並びを返す (終わりが無ければ最後まで)"""
+    commands: list[list[str]] = []
+    current: list[str] | None = None
+    for arg in args:
+        if current is None:
+            if arg in FIND_EXEC_ACTIONS:
+                current = []
+        elif arg in FIND_TERMINATORS:
+            commands.append(current)
+            current = None
+        else:
+            current.append(arg)
+    if current:
+        commands.append(current)
+    return commands
+
+
+def check_find(args: list[str], config, depth: int, heredocs: list[str]) -> str | None:
+    """find の -exec / -execdir / -ok / -okdir で実行するコマンドを、1 段深くして調べる"""
+    if depth >= MAX_NESTED_DEPTH:
+        return None
+    for tokens in find_exec_commands(args):
+        found = check_segment(tokens, config, depth + 1, heredocs)
+        if found:
+            return found
+    return None
+
+
+def check_segment(tokens, config, depth: int, heredocs: list[str]) -> str | None:
     tokens = strip_prefix(tokens)
     if not tokens:
         return None
-    cmd = tokens[0].rsplit("/", 1)[-1]
+    cmd = command_name(tokens[0])
     args = tokens[1:]
 
-    if cmd in ("bash", "sh", "zsh") and "-c" in args:
-        idx = args.index("-c")
-        if idx + 1 < len(args) and depth < 3:
-            return check_command(args[idx + 1], config, depth + 1)
+    if cmd in SHELL_COMMANDS:
+        return check_shell(args, config, depth, heredocs)
+    if cmd == EVAL_COMMAND:
+        # eval は引数を空白でつないで、コマンドとして読み直す
+        return check_nested_command(" ".join(args), config, depth, heredocs)
+    if cmd == FIND_COMMAND:
+        return check_find(args, config, depth, heredocs)
     if cmd in TERRAFORM_COMMANDS:
         return check_terraform(cmd, args)
-    if cmd == "cdk":
+    if cmd == CDK_COMMAND:
         return check_subcommand(cmd, args, CDK_DENY)
-    if cmd == "sam":
+    if cmd == SAM_COMMAND:
         return check_subcommand(cmd, args, SAM_DENY)
-    if cmd == "just":
+    if cmd == JUST_COMMAND:
         return check_just(args, config["just"])
     if cmd in config["scripts"]:
         return tokens[0]
-    if cmd == "docker" and "push" in args[:2]:
-        return "docker push"
-    if cmd == "aws":
+    if cmd == DOCKER_COMMAND and DOCKER_PUSH in args[:DOCKER_PUSH_WORDS]:
+        return f"{DOCKER_COMMAND} {DOCKER_PUSH}"
+    if cmd == AWS_COMMAND:
         return check_aws(args)
     return None
 
 
-def check_command(command, config, depth=0):
-    for segment in split_segments(command):
-        found = check_segment(segment, config, depth)
+def check_command(command: str, config, depth: int = 0, heredocs: list[str] | None = None) -> str | None:
+    """コマンドの文字列を調べ、止める操作があればその説明を返す
+
+    heredocs は、入れ子を調べるときに外側の heredoc の本文を引き継ぐためのもの。外から呼ぶときは渡さない。
+    """
+    if heredocs is None:
+        heredocs = []
+        # heredoc と find の印を入力の文字と取り違えないよう、シェルの文字列に現れない NUL を除く
+        command = command.replace(NUL, "")
+    text, substitutions = take_substitutions(replace_heredocs(command, heredocs))
+    for substitution in substitutions:
+        found = check_nested_command(substitution, config, depth, heredocs)
+        if found:
+            return found
+    for segment in split_segments(text):
+        found = check_segment(segment, config, depth, heredocs)
         if found:
             return found
     return None
