@@ -71,3 +71,10 @@ enable_error_code = [
     "deprecated",          # 非推奨 (@deprecated) のものを使う
     "exhaustive-match",    # すべての場合を扱っていない match 文
 ]
+
+# エディタ (Pylance / Pyright) の設定。検査の正は mypy で、こちらはエディタの表示のためだけに使う
+[tool.pyright]
+pythonVersion = "3.12"
+# スキルのスクリプト (read-labels.py) は、実行時に sys.path へ hooks/ を足してから _github_rules を import する。
+# エディタはコードを実行しないので、探し先を教えておかないと「インポートを解決できない」と表示する
+extraPaths = ["plugins/gh-flow/hooks"]
