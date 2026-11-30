@@ -74,13 +74,18 @@ Claude Code は、hook の**標準入力 (stdin) に JSON を 1 つ**渡す。Pr
 
 ```python
 # 止める (PreToolUse)
-print(json.dumps({
-    "hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": "止めた理由と、どう直せばよいか",
-    }
-}, ensure_ascii=False))
+print(
+    json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "止めた理由と、どう直せばよいか",
+            }
+        },
+        ensure_ascii=False,
+    )
+)
 sys.exit(0)
 
 # 通す
@@ -205,6 +210,7 @@ CI はほかに、次の 2 つも確かめる。
 - Python 3.12 でコンパイルできること (3.13 以降の構文を使っていないか)
 - `plugins/*/hooks/` の、`_` で始まらない `.py` に実行権限があること
 
+- **ruff format は、Markdown の中の Python のコード例 (言語を `python` と書いたコードブロック) も整形の対象にする。** 規約やドキュメントにコード例を書いたときも、同じ検査を通す
 - `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く
 - ruff と mypy の版を上げるときは、CI の `env` とこのファイルのコマンドを一緒に変える
 

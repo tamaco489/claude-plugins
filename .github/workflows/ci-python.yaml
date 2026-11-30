@@ -6,12 +6,16 @@ on:
   pull_request:
     paths:
       - "**.py"
+      # ruff format は Markdown の中の Python のコード例も整形の対象にする
+      - "**.md"
       - pyproject.toml
       - .github/workflows/ci-python.yaml
   push:
     branches: [main]
     paths:
       - "**.py"
+      # ruff format は Markdown の中の Python のコード例も整形の対象にする
+      - "**.md"
       - pyproject.toml
       - .github/workflows/ci-python.yaml
 
