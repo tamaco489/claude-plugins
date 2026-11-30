@@ -43,7 +43,12 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 files = ["plugins", "scripts"]
-# 型注釈を強制する設定 (disallow_untyped_defs など) は、型注釈を足してから入れる
+# すべての関数の引数と戻り値に型注釈を付けさせる
+disallow_untyped_defs = true
+# 一部の引数だけに型注釈を付けた関数を指摘する
+disallow_incomplete_defs = true
+# 中身の型を書いていない list や dict (list[str] でなく list) を指摘する
+disallow_any_generics = true
 # 型注釈の無い関数の中も検査する
 check_untyped_defs = true
 # 実行されることの無いコードを指摘する
