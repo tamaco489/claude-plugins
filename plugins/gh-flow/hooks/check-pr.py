@@ -6,6 +6,9 @@
 
 検査するのはブランチ名、タイトルの形式、base の向き、本文の見出しの 4 点。
 本文の中身の良し悪しは検査しない。
+
+プロジェクトの .claude/gh-flow.json で release_branch が false の場合は、
+リリース PR とサブ PR の形式を拒否し、すべての PR を単体 PR の形式にさせる。
 """
 
 import re
@@ -22,7 +25,8 @@ from _github_rules import (
     current_branch,
     deny,
     gh_args,
-    load_payload,
+    load_payload_with_root,
+    release_branch_enabled,
 )
 
 RULES = (
@@ -37,12 +41,21 @@ HEADINGS_RELEASE = ["## 目的", "## 対応範囲", "## サブイシュー", "##
 HEADINGS_OTHER = ["## 概要", "## 変更内容", "## 動作確認"]
 
 
-def check(title: str, body, head: str, base: str):
+def check(title: str, body, head: str, base: str, release_branch: bool):
     if head and not BRANCH.match(head):
         deny(
             f"ブランチ名が規約に合っていません: {head!r}\n"
             f"  形式: <種別>/<main-issue|sub-issue|issue>-<番号>/<内容>\n"
             f"  例: release/main-issue-12/setup, feature/sub-issue-13/buf-init",
+            RULES,
+        )
+
+    if not release_branch and (head.startswith("release/") or "sub-issue-" in head):
+        deny(
+            f"このプロジェクトはリリースブランチを使いません (.claude/gh-flow.json): {head!r}\n"
+            f"  サブ Issue も単体 Issue と同じ形式にしてください。\n"
+            f"  ブランチ: <種別>/issue-<サブ Issue の番号>/<内容> (base: main)\n"
+            f"  タイトル: [issue-<番号>] [変更種別] <タイトル>",
             RULES,
         )
 
@@ -80,7 +93,8 @@ def check(title: str, body, head: str, base: str):
 
 
 def main():
-    tool, args = load_payload()
+    tool, args, root = load_payload_with_root()
+    release_branch = release_branch_enabled(root)
 
     if tool == "mcp__github__create_pull_request":
         check(
@@ -88,6 +102,7 @@ def main():
             args.get("body", ""),
             args.get("head", ""),
             args.get("base", ""),
+            release_branch,
         )
 
     if tool == "Bash":
@@ -101,6 +116,7 @@ def main():
             body,
             values.get("head") or current_branch(),
             values.get("base", ""),
+            release_branch,
         )
 
     allow()

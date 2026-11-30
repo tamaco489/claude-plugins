@@ -1,6 +1,6 @@
 ---
 name: setup
-description: "gh-flow の規約をプロジェクトで使えるように、ラベルの表・Issue と PR のテンプレート・CLAUDE.md の節を置くスキル。何度実行してもよく、毎回プロジェクトの今の状態と比べて足りないものだけを提案する。「gh-flow をセットアップして」「ラベルを追加して」「新しいディレクトリのラベルを作って」などのリクエストでトリガーする。"
+description: "gh-flow の規約をプロジェクトで使えるように、進め方の設定・ラベルの表・Issue と PR のテンプレート・CLAUDE.md の節を置くスキル。何度実行してもよく、毎回プロジェクトの今の状態と比べて足りないものだけを提案する。「gh-flow をセットアップして」「ラベルを追加して」「新しいディレクトリのラベルを作って」などのリクエストでトリガーする。"
 ---
 
 # Setup — gh-flow 導入・追従スキル
@@ -15,11 +15,12 @@ gh-flow の hooks と skills が読むファイルを、プロジェクトに置
 | Step | 内容         | 概要                                                                   |
 | ---- | ------------ | ---------------------------------------------------------------------- |
 | 1    | 現状の把握   | git のリモート、直下のディレクトリ、ワークフロー、置いてあるものを見る |
-| 2    | ラベル       | 足りないラベルを提案し、承認を得て labels.md に追記する                |
-| 3    | テンプレート | 無ければコピーする。中身が違えば diff を見せて確認する                 |
-| 4    | CLAUDE.md    | 節が無ければ追記を提案する                                             |
-| 5    | 同期の提案   | GitHub のリモートがあれば `/gh-flow:sync-labels` の実行を提案する      |
-| 6    | 結果報告     | 追加したもの、見送ったもの、次に setup を実行すべき時機を報告する      |
+| 2    | 進め方       | リリースブランチを使うかを決め、`.claude/gh-flow.json` に書く          |
+| 3    | ラベル       | 足りないラベルを提案し、承認を得て labels.md に追記する                |
+| 4    | テンプレート | 無ければコピーする。中身が違えば diff を見せて確認する                 |
+| 5    | CLAUDE.md    | 節が無ければ追記を提案する                                             |
+| 6    | 同期の提案   | GitHub のリモートがあれば `/gh-flow:sync-labels` の実行を提案する      |
+| 7    | 結果報告     | 追加したもの、見送ったもの、次に setup を実行すべき時機を報告する      |
 
 ## 制約事項
 
@@ -33,6 +34,7 @@ gh-flow の hooks と skills が読むファイルを、プロジェクトに置
 
 | ファイル                                                | 原本                                                     |
 | ------------------------------------------------------- | -------------------------------------------------------- |
+| `.claude/gh-flow.json`                                  | なし (Step 2 で作成する)                                 |
 | `.claude/rules/github/labels.md`                        | `${CLAUDE_PLUGIN_ROOT}/templates/labels.md`              |
 | `.github/ISSUE_TEMPLATE/{main,sub,single}.md`           | `${CLAUDE_PLUGIN_ROOT}/templates/ISSUE_TEMPLATE/`        |
 | `.github/PULL_REQUEST_TEMPLATE/{release,sub,single}.md` | `${CLAUDE_PLUGIN_ROOT}/templates/PULL_REQUEST_TEMPLATE/` |
@@ -58,18 +60,31 @@ ls .github/workflows/
 
 | 見るもの                                                   | 使う場所 |
 | ---------------------------------------------------------- | -------- |
-| git のリポジトリか、GitHub のリモートがあるか              | Step 5   |
-| 直下のディレクトリ                                         | Step 2   |
-| `.github/workflows/` の `ci-*` `cd-*`                      | Step 2   |
-| `.vscode/` の有無                                          | Step 2   |
-| `.claude/rules/github/labels.md` の有無と中身              | Step 2   |
-| `.github/ISSUE_TEMPLATE/` `.github/PULL_REQUEST_TEMPLATE/` | Step 3   |
-| `CLAUDE.md` の有無と、gh-flow の節の有無                   | Step 4   |
+| git のリポジトリか、GitHub のリモートがあるか              | Step 6   |
+| `.claude/gh-flow.json` の有無と中身                        | Step 2   |
+| 直下のディレクトリ                                         | Step 3   |
+| `.github/workflows/` の `ci-*` `cd-*`                      | Step 3   |
+| `.vscode/` の有無                                          | Step 3   |
+| `.claude/rules/github/labels.md` の有無と中身              | Step 3   |
+| `.github/ISSUE_TEMPLATE/` `.github/PULL_REQUEST_TEMPLATE/` | Step 4   |
+| `CLAUDE.md` の有無と、gh-flow の節の有無                   | Step 5   |
 
-- git のリポジトリでなくても中断しない。ファイルは置けるため、Step 5 で `git init` を案内する
+- git のリポジトリでなくても中断しない。ファイルは置けるため、Step 6 で `git init` を案内する
 - 把握した内容を短く示してから Step 2 へ進む
 
-### Step 2: ラベル
+### Step 2: 進め方
+
+**`.claude/gh-flow.json` が無い場合は、リリースブランチを使うかをユーザーに聞く。** 違いは `${CLAUDE_PLUGIN_ROOT}/rules/issue.md` の「リリースブランチを使わないプロジェクト」を示す。
+
+| 答え                                    | 動作                                     |
+| --------------------------------------- | ---------------------------------------- |
+| 使う                                    | `{ "release_branch": true }` で作成する  |
+| 使わない (まだ動いていないサービスなど) | `{ "release_branch": false }` で作成する |
+
+- 作成済みなら中身を示すだけで、書き換えない。切り替えたいとユーザーが言った場合だけ直す
+- 迷っている場合は、変更をまとめて出す必要がなければ「使わない」で始め、運用が始まったら `true` にすればよいと伝える
+
+### Step 3: ラベル
 
 **labels.md が無い場合は、原本をコピーする提案だけを行う。** 原本は `claude` と `repo` の 2 行で、立ち上げ直後はこれで足りる。
 コピーしたあと、下の基準で追加が要るかを続けて見る。
@@ -111,7 +126,7 @@ labels.md に以下のラベルを追加します。よろしいですか？
 
 **表にあるのに対象が見当たらないラベルは、削除の候補として報告するだけにする。** 削除するかはユーザーが決め、決めた場合も labels.md を直したあとに `/gh-flow:sync-labels` で反映する。
 
-### Step 3: テンプレート
+### Step 4: テンプレート
 
 プロジェクトのテンプレートを原本と比べる。
 
@@ -128,7 +143,7 @@ diff -u "${CLAUDE_PLUGIN_ROOT}/templates/ISSUE_TEMPLATE/main.md" .github/ISSUE_T
 - 原本と違うまま残すと、Web UI で作成した Issue と PR が hooks の検査する見出しと合わなくなることがある。**残す場合はその旨を伝える**
 - 原本に無いファイルがプロジェクトにあっても触らない
 
-### Step 4: CLAUDE.md
+### Step 5: CLAUDE.md
 
 `${CLAUDE_PLUGIN_ROOT}/templates/claude-md-section.md` の見出し (`## GitHub の運用 (gh-flow)`) で、節があるかを判定する。
 
@@ -141,7 +156,7 @@ diff -u "${CLAUDE_PLUGIN_ROOT}/templates/ISSUE_TEMPLATE/main.md" .github/ISSUE_T
 
 節は毎回同じ文面にする。プロジェクトに合わせて書き換えない。
 
-### Step 5: 同期の提案
+### Step 6: 同期の提案
 
 | 状態                                      | 案内                                                                                      |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -152,11 +167,12 @@ diff -u "${CLAUDE_PLUGIN_ROOT}/templates/ISSUE_TEMPLATE/main.md" .github/ISSUE_T
 
 このスキルの中では同期しない。**GitHub に反映していないラベルを Issue と PR に付けるとエラーになる**ことを添える。
 
-### Step 6: 結果報告
+### Step 7: 結果報告
 
 以下を報告する。
 
 - 追加・作成したファイルと、labels.md に追加したラベル
+- 進め方 (リリースブランチを使うか)
 - 見送ったもの (ユーザーが残すと決めたテンプレートの差分、削除の候補のラベル)
 - 次にやること (コミットは `/gh-flow:smart-commit`、ラベルの反映は `/gh-flow:sync-labels`)
 - **次に setup を実行すべき時機。** コードを置く直下のディレクトリ、`ci-*.yaml`、`cd-*.yaml`、`.vscode/` を追加したとき

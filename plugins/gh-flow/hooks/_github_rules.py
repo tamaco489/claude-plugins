@@ -18,6 +18,9 @@ TEMPLATES_DIR = PLUGIN_ROOT / "templates"
 # プロジェクトごとのラベルの表。/gh-flow:setup が作成する
 LABELS_PATH = Path(".claude/rules/github/labels.md")
 
+# プロジェクトごとの設定。/gh-flow:setup が作成する。無ければ既定値を使う
+CONFIG_PATH = Path(".claude/gh-flow.json")
+
 # rules/commit-types.md
 TYPES = ["feat", "fix", "docs", "refactor", "chore", "add", "remove", "test", "ci"]
 
@@ -75,6 +78,18 @@ def project_dir(payload: dict) -> Path:
     return Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".")
 
 
+def release_branch_enabled(root: Path) -> bool:
+    """リリースブランチ方式を使うかを返す (rules/issue.md の「2 つの進め方」)
+
+    設定が無い、または読めない場合は既定の True を返す。
+    """
+    try:
+        config = json.loads((root / CONFIG_PATH).read_text())
+    except (OSError, json.JSONDecodeError):
+        return True
+    return config.get("release_branch", True) is not False
+
+
 # | `claude` | `#f49c51` | Claude Code の設定 (`CLAUDE.md`、`.claude/` 配下) |
 LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*(.+?)\s*\|$")
 
@@ -99,11 +114,16 @@ def read_labels(path: Path) -> list[dict]:
 
 
 def load_payload() -> tuple[str, dict]:
+    tool, args, _ = load_payload_with_root()
+    return tool, args
+
+
+def load_payload_with_root() -> tuple[str, dict, Path]:
     try:
         payload = json.load(sys.stdin)
     except json.JSONDecodeError:
         allow()
-    return payload.get("tool_name", ""), payload.get("tool_input", {})
+    return payload.get("tool_name", ""), payload.get("tool_input", {}), project_dir(payload)
 
 
 HEREDOC = re.compile(r"<<-?\s*'?\"?(\w+)'?\"?\n(.*?)\n\1", re.DOTALL)

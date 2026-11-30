@@ -39,6 +39,7 @@ description: "リリースブランチを main へマージするリリース PR
 git branch --show-current
 ```
 
+- プロジェクトの `.claude/gh-flow.json` で `release_branch` が `false` なら、**リリース PR を使わないプロジェクトであることを伝えて中断する** (`${CLAUDE_PLUGIN_ROOT}/rules/issue.md`)
 - ブランチ名が `release/main-issue-<番号>/<名前>` でなければ、**このスキルの対象外であることを伝えて中断する**
 - ブランチ名からメイン Issue の番号を取り出し、`issue_read` で内容 (目的・完了条件・識別子) を読む
 - リリースブランチが push 済みで、`main` より進んでいることを確かめる

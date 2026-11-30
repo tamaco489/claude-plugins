@@ -42,6 +42,9 @@ PR の種類ごとに 3 通り。
 リリース PR は `/gh-flow:create-release-pr` スキル、サブ PR と単体 PR は `/gh-flow:smart-commit` スキルが作成する。
 リリース PR はリリースブランチを作成した直後に出す。サブ PR が揃うのを待たない。
 
+**リリースブランチを使わないプロジェクト** (`.claude/gh-flow.json` の `release_branch: false`、`issue.md`) では、
+リリース PR とサブ PR を出さない。サブ Issue の PR も単体 PR の形式 (タイトル、`single.md`、base は `main`) にし、`Closes #<サブ Issue の番号>` を書く。
+
 プロジェクトの `.github/PULL_REQUEST_TEMPLATE/` はそのコピーで、`gh pr create --template` と Web UI はこちらを使う。
 ディレクトリに置いたテンプレートは自動適用されない。
 `gh pr create --template <ファイル名>` を使うか、GitHub MCP で本文を明示的に渡す。
