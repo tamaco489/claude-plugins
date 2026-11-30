@@ -26,6 +26,11 @@ select = [
     "PIE",     # flake8-pie (不要な書き方)
     "PTH",     # flake8-use-pathlib (os.path ではなく pathlib)
     "BLE",     # flake8-blind-except (except Exception で何でも捕まえる)
+    # return / raise / continue / break の直後の余計な else と elif (code/python.md の「分岐の書き方」)
+    "RET505",
+    "RET506",
+    "RET507",
+    "RET508",
 ]
 # 誤検知だと確かめたものだけを入れる
 ignore = [
