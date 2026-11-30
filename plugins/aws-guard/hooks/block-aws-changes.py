@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""AWS を変更する操作を、Claude が実行しないように止める PreToolUse フック
+
+止めるもの (Bash)
+    - terraform / tofu: apply / destroy / import / taint / untaint / force-unlock、state の rm / mv / push / replace-provider
+    - cdk: deploy / destroy / bootstrap、sam: deploy / delete / sync
+    - docker push
+    - aws CLI のうち、読み取り (describe / list / get など) 以外の操作
+    - プロジェクトの設定 (.claude/aws-guard.json) で指定した just のレシピとスクリプト
+
+止めるもの (AWS MCP の run_script)
+    - call_boto3 の operation_name が読み取り (Describe / List / Get など) 以外のもの
+    - operation_name を文字列で書いていないもの (中身を確かめられないため)
+
+通すもの
+    - terraform の init / plan / fmt / validate / output / show / state list など、tflint、trivy
+    - aws CLI と boto3 の読み取り
+
+コマンドは ; && || | ( ) 改行 で区切り、区切りごとに先頭のコマンドを見る
+    - heredoc の本文と、クォートの中の文字は区切りとして扱わない (文章の中の語を、コマンドと取り違えないため)
+    - bash -c / sh -c に渡した文字列は、中身も同じように調べる
+"""
+
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+CONFIG_PATH = Path(".claude/aws-guard.json")
+
+TERRAFORM_COMMANDS = {"terraform", "tofu"}
+TERRAFORM_DENY = {"apply", "destroy", "import", "taint", "untaint", "force-unlock"}
+TERRAFORM_STATE_DENY = {"rm", "mv", "push", "replace-provider"}
+CDK_DENY = {"deploy", "destroy", "bootstrap"}
+SAM_DENY = {"deploy", "delete", "sync"}
+
+# aws CLI で通す操作 (読み取りだけ)
+AWS_ALLOW_PREFIXES = ("describe-", "list-", "get-", "head-", "batch-get-", "lookup-", "search-", "filter-")
+AWS_ALLOW_EXACT = {"help", "wait", "tail", "ls"}
+# サービスごとに通す、上の決まりに当てはまらない読み取りの操作
+AWS_ALLOW_BY_SERVICE = {"dynamodb": {"scan", "query"}}
+# 値を取らない aws のグローバルオプション
+AWS_BOOL_OPTIONS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request", "--no-cli-pager", "--version"}
+
+# boto3 (AWS MCP の run_script) で通す操作
+BOTO3_ALLOW_PREFIXES = ("Describe", "List", "Get", "Head", "BatchGet", "Lookup", "Search", "Filter")
+BOTO3_ALLOW_EXACT = {"Scan", "Query"}
+BOTO3_OPERATION = re.compile(r"operation_name\s*=\s*(['\"])(\w+)\1")
+# run_script で通す aws_mcp のヘルパ (探すだけのもの)
+AWS_MCP_ALLOW = {"search_functions"}
+
+PREFIX_COMMANDS = {"env", "sudo", "time", "nohup", "command", "exec", "xargs"}
+SEPARATORS = set(";&|()")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
+
+
+def load_config(payload):
+    """プロジェクトの設定を読む。無い、または読めない場合は空の設定を返す"""
+    root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".")
+    try:
+        config = json.loads((root / CONFIG_PATH).read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"just": set(), "scripts": set()}
+    return {
+        "just": set(config.get("deny_just_recipes", [])),
+        "scripts": set(config.get("deny_scripts", [])),
+    }
+
+
+def strip_heredocs(command):
+    """heredoc の本文を取り除く (開始の行の残りは残す)"""
+    return HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0].split("<<", 1)[0], command)
+
+
+def newlines_to_separators(command):
+    """クォートの外にある改行だけを ; に置き換える (クォートの中の改行は文字列の一部のため残す)"""
+    out = []
+    quote = None
+    escaped = False
+    for ch in command:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "\n":
+            ch = ";"
+        out.append(ch)
+    return "".join(out)
+
+
+def split_segments(command):
+    """クォートを考えて字句に分け、区切りの記号ごとに字句の並びを返す"""
+    text = newlines_to_separators(strip_heredocs(command))
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        tokens = text.split()
+
+    segments = []
+    current = []
+    for tok in tokens:
+        if tok and set(tok) <= SEPARATORS:
+            segments.append(current)
+            current = []
+            continue
+        current.append(tok)
+    segments.append(current)
+    return [s for s in segments if s]
+
+
+def strip_prefix(tokens):
+    """環境変数の代入 (A=b) と、env や sudo などの前置きを外す"""
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or tok in PREFIX_COMMANDS:
+            i += 1
+            continue
+        break
+    return tokens[i:]
+
+
+def non_flags(tokens):
+    return [t for t in tokens if not t.startswith("-")]
+
+
+def check_terraform(cmd, args):
+    words = non_flags(args)
+    if not words:
+        return None
+    if words[0] in TERRAFORM_DENY:
+        return f"{cmd} {words[0]}"
+    if words[0] == "state" and len(words) > 1 and words[1] in TERRAFORM_STATE_DENY:
+        return f"{cmd} state {words[1]}"
+    return None
+
+
+def check_subcommand(cmd, args, deny):
+    words = non_flags(args)
+    if words and words[0] in deny:
+        return f"{cmd} {words[0]}"
+    return None
+
+
+def check_just(args, recipes):
+    for word in non_flags(args):
+        recipe = word.split("::")[-1]
+        if recipe in recipes:
+            return f"just {word}"
+    return None
+
+
+def check_aws(args):
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        opt = args[i]
+        i += 1
+        if "=" not in opt and opt not in AWS_BOOL_OPTIONS and i < len(args) and not args[i].startswith("-"):
+            i += 1
+    rest = args[i:]
+    if len(rest) < 2:
+        return None
+    service, operation = rest[0], rest[1]
+    if operation in AWS_ALLOW_EXACT or operation.startswith(AWS_ALLOW_PREFIXES):
+        return None
+    if operation in AWS_ALLOW_BY_SERVICE.get(service, set()):
+        return None
+    if service == "ecr" and operation == "get-login-password":
+        return None
+    if service == "sts" and operation.startswith("get-"):
+        return None
+    return f"aws {service} {operation}"
+
+
+def check_segment(tokens, config, depth=0):
+    tokens = strip_prefix(tokens)
+    if not tokens:
+        return None
+    cmd = tokens[0].rsplit("/", 1)[-1]
+    args = tokens[1:]
+
+    if cmd in ("bash", "sh", "zsh") and "-c" in args:
+        idx = args.index("-c")
+        if idx + 1 < len(args) and depth < 3:
+            return check_command(args[idx + 1], config, depth + 1)
+    if cmd in TERRAFORM_COMMANDS:
+        return check_terraform(cmd, args)
+    if cmd == "cdk":
+        return check_subcommand(cmd, args, CDK_DENY)
+    if cmd == "sam":
+        return check_subcommand(cmd, args, SAM_DENY)
+    if cmd == "just":
+        return check_just(args, config["just"])
+    if cmd in config["scripts"]:
+        return tokens[0]
+    if cmd == "docker" and "push" in args[:2]:
+        return "docker push"
+    if cmd == "aws":
+        return check_aws(args)
+    return None
+
+
+def check_command(command, config, depth=0):
+    for segment in split_segments(command):
+        found = check_segment(segment, config, depth)
+        if found:
+            return found
+    return None
+
+
+def check_boto3(code):
+    """AWS MCP の run_script に渡す Python を調べる"""
+    for name in re.findall(r"aws_mcp\.(\w+)", code):
+        if name not in AWS_MCP_ALLOW:
+            return f"aws_mcp.{name} (中身を確かめられないヘルパ)"
+
+    if "call_boto3" not in code:
+        return None
+    operations = [m.group(2) for m in BOTO3_OPERATION.finditer(code)]
+    if not operations:
+        return "call_boto3 (operation_name を文字列で書いていないため、読み取りか確かめられない)"
+    for op in operations:
+        if op not in BOTO3_ALLOW_EXACT and not op.startswith(BOTO3_ALLOW_PREFIXES):
+            return f"call_boto3 {op}"
+    return None
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        return 0
+    tool = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input", {})
+
+    if tool == "Bash":
+        found = check_command(tool_input.get("command", ""), load_config(payload))
+    elif tool.endswith("run_script") and "aws" in tool.lower():
+        found = check_boto3(tool_input.get("code", ""))
+    else:
+        return 0
+
+    if not found:
+        return 0
+    print(
+        f"AWS を変更する操作は、ユーザーだけが実行する決まりです (aws-guard): {found}\n"
+        "実行するコマンドをユーザーに伝え、実行を依頼してください。",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,9 +4,10 @@ tamaco489 の Claude Code プラグインのマーケットプレイス (private
 
 ## プラグイン
 
-| プラグイン                           | 内容                                                   |
-| ------------------------------------ | ------------------------------------------------------ |
-| [gh-flow](plugins/gh-flow/README.md) | コミット・Issue・PR の規約の検査と、作成を進めるスキル |
+| プラグイン                               | 内容                                                       |
+| ---------------------------------------- | ---------------------------------------------------------- |
+| [gh-flow](plugins/gh-flow/README.md)     | コミット・Issue・PR の規約の検査と、作成を進めるスキル     |
+| [aws-guard](plugins/aws-guard/README.md) | AWS を変更する操作を Claude が実行しないように止める hooks |
 
 ## 導入
 
@@ -22,6 +23,7 @@ fine-grained PAT を使う場合は、Repository access に `tamaco489/claude-pl
 ```text
 /plugin marketplace add tamaco489/claude-plugins
 /plugin install gh-flow@tamaco489
+/plugin install aws-guard@tamaco489
 ```
 
 プロジェクトで固定する場合は、そのプロジェクトの `.claude/settings.json` に書く。
@@ -34,7 +36,8 @@ fine-grained PAT を使う場合は、Repository access に `tamaco489/claude-pl
     }
   },
   "enabledPlugins": {
-    "gh-flow@tamaco489": true
+    "gh-flow@tamaco489": true,
+    "aws-guard@tamaco489": true
   }
 }
 ```

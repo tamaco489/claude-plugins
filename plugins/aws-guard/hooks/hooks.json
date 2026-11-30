@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/block-aws-changes.py",
+            "timeout": 10,
+            "statusMessage": "AWS を変更する操作かを検査中"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*[Aa][Ww][Ss].*run_script",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/block-aws-changes.py",
+            "timeout": 10,
+            "statusMessage": "AWS を変更する操作かを検査中"
+          }
+        ]
+      }
+    ]
+  }
+}

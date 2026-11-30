@@ -1,0 +1,4 @@
+{
+  "name": "aws-guard",
+  "description": "AWS を変更する操作 (terraform apply、aws CLI の書き込みなど) を Claude が実行しないように止める hooks"
+}
