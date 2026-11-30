@@ -1,6 +1,9 @@
 """hooks と sync-labels スキルが共有する規約の定義とヘルパ
 
 このファイル自体はフックではない。プラグインの rules/ の規約をコードに写したもの。
+
+検査の関数は判定 (Verdict) を返し、出力と終了は各 hook の main() が emit() で 1 回だけ行う。
+複数の検査を 1 つのプロセスで順に呼んでも、途中で終了しないようにするため。
 """
 
 import bisect
@@ -9,78 +12,142 @@ import json
 import os
 import re
 import shlex
-import shutil
-import subprocess
 import sys
+from collections.abc import Mapping
+from itertools import zip_longest
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Final, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard
 
-PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-RULES_DIR = PLUGIN_ROOT / "rules"
-TEMPLATES_DIR = PLUGIN_ROOT / "templates"
+PLUGIN_ROOT: Final = Path(__file__).resolve().parent.parent
+RULES_DIR: Final = PLUGIN_ROOT / "rules"
+TEMPLATES_DIR: Final = PLUGIN_ROOT / "templates"
 
 # プロジェクトごとのラベルの表。/gh-flow:setup が作成する
-LABELS_PATH = Path(".claude/rules/github/labels.md")
+LABELS_PATH: Final = Path(".claude/rules/github/labels.md")
 
 # プロジェクトごとの設定。/gh-flow:setup が作成する。無ければ既定値を使う
-CONFIG_PATH = Path(".claude/gh-flow.json")
+CONFIG_PATH: Final = Path(".claude/gh-flow.json")
+# 設定のうち、リリースブランチ方式を使うかのキーと、設定が無いときの値
+RELEASE_BRANCH_KEY: Final = "release_branch"
+RELEASE_BRANCH_DEFAULT: Final = True
 
-# rules/commit-types.md
-TYPES = ["feat", "fix", "docs", "refactor", "chore", "add", "remove", "test", "ci"]
+# プロジェクトのルートを Claude Code が渡す環境変数。無ければ入力の cwd、それも無ければカレントディレクトリ
+PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
+CURRENT_DIR: Final = "."
 
-TYPE = f"(?:{'|'.join(TYPES)})"
-SLUG = r"[a-z0-9][a-z0-9-]*"
+# rules/commit-types.md。正規表現と案内の文言に、この順で並べる
+TYPES: Final = ("feat", "fix", "docs", "refactor", "chore", "add", "remove", "test", "ci")
+
+TYPE: Final = f"(?:{'|'.join(TYPES)})"
+SLUG: Final = r"[a-z0-9][a-z0-9-]*"
 
 # ブランチ名: <種別>/<main-issue|sub-issue|issue>-<番号>/<内容>
-BRANCH = re.compile(rf"^[a-z]+/(?:main-issue|sub-issue|issue)-\d+/{SLUG}$")
+BRANCH: Final = re.compile(rf"^[a-z]+/(?:main-issue|sub-issue|issue)-\d+/{SLUG}$")
+
+# 入力の tool_name のうち、Bash のコマンドを実行するツール
+BASH_TOOL: Final = "Bash"
+
+# hook は判定を JSON で返すため、止めるときも正常終了の終了コードで終わる
+EXIT_SUCCESS: Final = 0
+
+# 出力の JSON の permissionDecision に入れる、止めるときの値
+PERMISSION_DENY: Final = "deny"
+HOOK_EVENT_NAME: Final = "PreToolUse"
+
+# 本文に残っていてはいけない、テンプレートのコメントの始まり
+TEMPLATE_COMMENT_START: Final = "<!--"
+
+# コマンドの文字列の改行。行に分けるとき、行の長さに足す 1 文字
+NEWLINE: Final = "\n"
+
+# コマンドの中の位置 (開始, 終了)。終了は含まない
+type Span = tuple[int, int]
 
 
-def allow() -> NoReturn:
-    print(json.dumps({}))
-    sys.exit(0)
+class HookInput(TypedDict):
+    """Claude Code が PreToolUse の hook に渡す JSON のうち、使うキー
+
+    実行時には検査されないため、値は text_value で型を確かめてから読む。
+    tool_input が辞書であることだけは read_payload で確かめる。
+    """
+
+    tool_name: NotRequired[str]
+    # ツールに渡す引数。ツールごとに形が違うので、値は使う側で確かめる
+    tool_input: NotRequired[dict[str, object]]
+    cwd: NotRequired[str]
 
 
-def deny(reason: str, rules: str) -> NoReturn:
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": f"{reason}\n\n{rules}",
-                }
-            },
-            ensure_ascii=False,
-        )
-    )
-    sys.exit(0)
+class Verdict(NamedTuple):
+    """検査の判定。止める理由も補足も無ければ通す
+
+    複数の検査を順に呼ぶときは、deny_reason のあるものを集めて 1 つの判定にまとめられる。
+    """
+
+    # 止める理由。Claude が読んで直せるよう、規約の案内まで含める。None なら止めない
+    deny_reason: str | None = None
+    # 通すときに見せる補足 (systemMessage)。止めるときは使わない
+    system_message: str | None = None
 
 
-def check_body(body, headings: list[str], rules: str):
+ALLOW: Final = Verdict()
+
+
+def deny(reason: str, rules: str) -> Verdict:
+    """止める判定を、理由と規約の案内から作る"""
+    return Verdict(deny_reason=f"{reason}\n\n{rules}")
+
+
+def hook_output(verdict: Verdict) -> dict[str, object]:
+    """判定を、Claude Code が読む出力の JSON の形にする。通すだけなら空の辞書"""
+    if verdict.deny_reason is not None:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": HOOK_EVENT_NAME,
+                "permissionDecision": PERMISSION_DENY,
+                "permissionDecisionReason": verdict.deny_reason,
+            }
+        }
+    if verdict.system_message is not None:
+        return {"systemMessage": verdict.system_message}
+    return {}
+
+
+def emit(verdict: Verdict) -> int:
+    """判定を JSON にして標準出力に書き、hook の終了コードを返す"""
+    print(json.dumps(hook_output(verdict), ensure_ascii=False))
+    return EXIT_SUCCESS
+
+
+def check_body(body: str | None, headings: tuple[str, ...], rules: str) -> Verdict:
     """本文にテンプレートの見出しが揃っているかを見る"""
     # --body-file 指定などで本文を読めない場合は検査しない
     if body is None:
-        return
+        return ALLOW
 
     if not body:
-        deny("本文が空です。テンプレートに従って書いてください。", rules)
+        return deny("本文が空です。テンプレートに従って書いてください。", rules)
 
-    if "<!--" in body:
-        deny("本文にテンプレートのコメント (<!-- -->) が残っています。削除してください。", rules)
+    if TEMPLATE_COMMENT_START in body:
+        return deny("本文にテンプレートのコメント (<!-- -->) が残っています。削除してください。", rules)
 
-    missing = [h for h in headings if h not in body]
+    missing = [heading for heading in headings if heading not in body]
     if missing:
-        deny(
-            "本文に必要な見出しがありません: " + ", ".join(missing) + "\n"
-            "  テンプレートの見出し構成のまま埋めてください。",
+        return deny(
+            f"本文に必要な見出しがありません: {', '.join(missing)}\n  テンプレートの見出し構成のまま埋めてください。",
             rules,
         )
+    return ALLOW
 
 
-def project_dir(payload: dict) -> Path:
+def text_value(values: Mapping[str, object], key: str) -> str:
+    """文字列であるべき値を返す。無い、または文字列でない場合は空文字列にする"""
+    value = values.get(key, "")
+    return value if isinstance(value, str) else ""
+
+
+def project_dir(payload: HookInput) -> Path:
     """フックを実行したプロジェクトのルートを返す"""
-    cwd = payload.get("cwd")
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or (cwd if isinstance(cwd, str) else "") or ".")
+    return Path(os.environ.get(PROJECT_DIR_ENV) or text_value(payload, "cwd") or CURRENT_DIR)
 
 
 def release_branch_enabled(root: Path) -> bool:
@@ -91,99 +158,114 @@ def release_branch_enabled(root: Path) -> bool:
     try:
         config = json.loads((root / CONFIG_PATH).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
-        return True
+        return RELEASE_BRANCH_DEFAULT
     # 辞書でない設定は、無い場合と同じに扱う
     if not isinstance(config, dict):
-        return True
-    return config.get("release_branch", True) is not False
+        return RELEASE_BRANCH_DEFAULT
+    return config.get(RELEASE_BRANCH_KEY, RELEASE_BRANCH_DEFAULT) is not False
+
+
+class Label(NamedTuple):
+    """labels.md の表の 1 行"""
+
+    name: str
+    # # を外した小文字の 6 桁
+    color: str
+    # 表の「対象スコープ」の文言
+    description: str
 
 
 # | `claude` | `#f49c51` | Claude Code の設定 (`CLAUDE.md`、`.claude/` 配下) |
 # 説明の列は前後の空白を含めて取り、read_labels で外す。正規表現で空白を外すと、
 # 空白が続く行で一致を試す回数が行の長さの 2 乗に増えるため
-LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|(.+)\|$")
+LABEL_ROW: Final = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|(.+)\|$")
 
 
-def read_labels(path: Path) -> list[dict]:
-    """labels.md の表の行を {"name", "color", "description"} にして返す
+def read_labels(path: Path) -> list[Label]:
+    """labels.md の表の行を返す
 
-    色は # を外した小文字の 6 桁、説明は表の「対象スコープ」の文言をそのまま返す。
+    説明は表の「対象スコープ」の文言をそのまま返す。
     読めない (UTF-8 でないなど) 場合は、表が無い場合と同じく空のリストを返す。
     """
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, ValueError):
         return []
-    labels = []
-    for line in text.splitlines():
-        matched = LABEL_ROW.match(line)
-        if matched:
-            labels.append(
-                {
-                    "name": matched.group(1),
-                    "color": matched.group(2).lower(),
-                    "description": matched.group(3).strip(),
-                }
-            )
-    return labels
+    rows = (LABEL_ROW.match(line) for line in text.splitlines())
+    return [
+        Label(name=name, color=color.lower(), description=description.strip())
+        for name, color, description in (row.groups() for row in rows if row)
+    ]
 
 
-def load_payload() -> tuple[str, dict]:
-    tool, args, _ = load_payload_with_root()
-    return tool, args
-
-
-def read_payload() -> Any:
-    """標準入力の JSON を読む。読めない場合は通す
-
-    ロケールが UTF-8 でない環境でも日本語を読み書きできるよう、入出力を UTF-8 にする。
-    """
+def use_utf8_output() -> None:
+    """ロケールが UTF-8 でない環境でも日本語を書けるよう、標準出力と標準エラーを UTF-8 にする"""
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
+
+
+def is_hook_input(value: object) -> TypeGuard[HookInput]:
+    """検査できる形の入力かを返す (辞書で、tool_input があれば辞書)"""
+    return isinstance(value, dict) and isinstance(value.get("tool_input", {}), dict)
+
+
+def read_payload() -> HookInput | None:
+    """標準入力の JSON を読む。読めない、または想定外の形の場合は None (検査できないので通す)
+
+    標準入力はバイト列のまま UTF-8 として読み、標準出力と標準エラーも UTF-8 にする。
+    """
+    use_utf8_output()
     try:
-        return json.loads(sys.stdin.buffer.read())
+        payload = json.loads(sys.stdin.buffer.read())
     except (json.JSONDecodeError, UnicodeDecodeError):
-        allow()
-
-
-def load_payload_with_root() -> tuple[str, dict, Path]:
-    payload = read_payload()
-    # 想定外の形の入力は検査できないので通す
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
-        allow()
-    return text_value(payload, "tool_name"), payload.get("tool_input", {}), project_dir(payload)
-
-
-def text_value(values: dict, key: str) -> str:
-    """文字列であるべき値を返す。無い、または文字列でない場合は空文字列にする"""
-    value = values.get(key, "")
-    return value if isinstance(value, str) else ""
+        return None
+    return payload if is_hook_input(payload) else None
 
 
 # コマンドの位置: 文字列の先頭か、シェルの区切り (; & | ( 改行) の直後。その後の空白は飛ばす
 # 空白に改行を含めない。改行が続く入力で、改行ごとに残りの改行を読み直さないようにするため
 # (改行の直後は、区切りの改行から一致を始め直せる)
-COMMAND_START = r"(?:^|[;&|(]|\n)[^\S\n]*"
+COMMAND_START: Final = r"(?:^|[;&|(]|\n)[^\S\n]*"
+
+# 値を取る git の前置オプション (`git -C <dir> commit`)。値と合わせて 2 語で読み飛ばす
+# 正規表現の選択肢に、この順で並べるためタプルにする (frozenset は並びが実行ごとに変わる)
+GIT_VALUE_OPTIONS: Final = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
+GIT_VALUE_OPTION: Final = f"(?:{'|'.join(GIT_VALUE_OPTIONS)})"
+
+# 前置オプションの値: "my dir" / 'my dir' / dir
+# - で始まる語は値にしない。`-C -C -C ...` が値と 1 語のオプションのどちらとしても読めると、
+# 読み方の組み合わせを試して、時間が語の数の指数で増えるため
+# クォートの外の区切り (; & | ( )) を含めない。シェルでも語の区切りになる。含めると `(git -a(git -a...` のような
+# 入力で、( ごとに後ろを読み直して、時間が入力の長さの 2 乗に増えるため
+GIT_OPTION_VALUE: Final = r"""(?:"[^"]*"|'[^']*'|[^\s"'();&|-][^\s;&|()]*)"""
+
+# そのほかの前置オプション (1 語): -p / --no-pager / --git-dir=.git。区切りを含めない理由は上と同じ
+GIT_FLAG_OPTION: Final = r"-[^\s;&|()]+"
+
+# git の後ろの前置オプションの並び: `-C "my dir" ` / `--no-pager `
+GIT_OPTIONS: Final = rf"(?:{GIT_VALUE_OPTION}\s+{GIT_OPTION_VALUE}\s+|{GIT_FLAG_OPTION}\s+)*"
 
 # ヒアドキュメントの開始: <<EOF、<< EOF、<<'EOF'、<<"EOF"、<<\EOF、<<-EOF (<<< はヒアストリングなので含めない)
 # 1 つ目のグループは <<- の -、2 つ目は区切りの語 (クォートを外す前)
-HEREDOC_START = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|()<>'\"\\])+)")
+HEREDOC_START: Final = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|()<>'\"\\])+)")
+HEREDOC_DASH_GROUP: Final = 1
+HEREDOC_WORD_GROUP: Final = 2
 
 # 区切りの語の部品: 'EOF' / "EOF" / \E / EOF。どれか 1 つのグループだけが一致する
-HEREDOC_WORD_PART = re.compile(r"'([^'\n]*)'|\"([^\"\n]*)\"|\\(.)|([^'\"\\]+)")
+HEREDOC_WORD_PART: Final = re.compile(r"'([^'\n]*)'|\"([^\"\n]*)\"|\\(.)|([^'\"\\]+)")
 
 # <<- のとき、終わりの行の先頭で許される文字
-HEREDOC_DASH_INDENT = "\t"
+HEREDOC_DASH_INDENT: Final = "\t"
 
 
 class Heredoc(NamedTuple):
     """コマンドの中のヒアドキュメント 1 つの位置 (コマンドの文字列の添字)"""
 
     # <<'EOF' の部分
-    operator: tuple[int, int]
+    operator: Span
     # 本文。最後の行の改行は含めない
-    body: tuple[int, int]
+    body: Span
     # 終わりの行 (EOF) の末尾。直後の改行は含めない
     end: int
 
@@ -202,10 +284,10 @@ def find_heredocs(command: str) -> list[Heredoc]:
     終わりの行が無いもの (シェルでは入力の最後までが本文になる) は、ヒアドキュメントとして扱わない。
     << がクォートの中の文字などで、ヒアドキュメントでない場合に、後ろのコマンドを本文と取り違えないため。
     """
-    lines = command.split("\n")
+    lines = command.split(NEWLINE)
     line_starts = [0]
     for line in lines[:-1]:
-        line_starts.append(line_starts[-1] + len(line) + 1)
+        line_starts.append(line_starts[-1] + len(line) + len(NEWLINE))
 
     # 行の中身ごとに、その行の番号を引けるようにする。開始ごとに後ろの行を読み直すと、
     # 閉じていない開始が続く入力で、時間が入力の長さの 2 乗に増えるため
@@ -220,13 +302,14 @@ def find_heredocs(command: str) -> list[Heredoc]:
     while number < len(lines):
         body_line = number + 1
         for start in HEREDOC_START.finditer(lines[number]):
-            candidates = (dash_lines if start.group(1) else exact_lines).get(heredoc_delimiter(start.group(2)), [])
+            lookup = dash_lines if start.group(HEREDOC_DASH_GROUP) else exact_lines
+            candidates = lookup.get(heredoc_delimiter(start.group(HEREDOC_WORD_GROUP)), [])
             index = bisect.bisect_left(candidates, body_line)
             if index == len(candidates):
                 continue
             end_line = candidates[index]
             body_start = line_starts[body_line]
-            body_end = line_starts[end_line] - 1 if end_line > body_line else body_start
+            body_end = line_starts[end_line] - len(NEWLINE) if end_line > body_line else body_start
             offset = line_starts[number]
             heredocs.append(
                 Heredoc(
@@ -248,30 +331,48 @@ def in_heredoc_body(pos: int, heredocs: list[Heredoc]) -> bool:
     return index >= 0 and pos < heredocs[index].body[1]
 
 
-# gh pr create / gh issue create が受け取る、値を取るオプションと、gh_args が返す辞書のキー
-GH_VALUE_FLAGS = {"--title": "title", "--body": "body", "--base": "base", "--head": "head"}
+# gh の、作成の操作を持つサブコマンド (gh pr create、gh issue create)
+type GhSubcommand = Literal["pr", "issue"]
+# gh_create_pattern の正規表現で、gh の位置を取るグループの名前
+GH_GROUP: Final = "gh"
+
+# gh pr create / gh issue create が受け取る、値を取るオプション
+GH_TITLE_FLAG: Final = "--title"
+GH_BODY_FLAG: Final = "--body"
+GH_BASE_FLAG: Final = "--base"
+GH_HEAD_FLAG: Final = "--head"
+GH_VALUE_FLAGS: Final = frozenset({GH_TITLE_FLAG, GH_BODY_FLAG, GH_BASE_FLAG, GH_HEAD_FLAG})
 
 # 本文をファイルで渡すオプション。中身はここでは読めない
-GH_BODY_FILE_FLAG = "--body-file"
-
-# 今のブランチ名を調べるのに使う
-GIT_COMMAND = "git"
-# git の応答を待つ上限 (秒)。hook は Bash を実行するたびに動くので、長く待たせない
-GIT_TIMEOUT_SECONDS = 5
+GH_BODY_FILE_FLAG: Final = "--body-file"
 
 
-def gh_args(command: str, subcommand: str) -> dict | None:
-    """gh <subcommand> create の引数を取り出す。対象外なら None"""
+class GhCreateArgs(NamedTuple):
+    """gh pr create / gh issue create の引数。指定が無いものは空文字列"""
+
+    title: str
+    # --body-file で渡したときは、中身を読めないので None
+    body: str | None
+    base: str
+    head: str
+
+
+def gh_create_pattern(subcommand: GhSubcommand) -> re.Pattern[str]:
+    """コマンドの位置にある gh <subcommand> create を探す正規表現を返す。gh の位置を GH_GROUP のグループで取る"""
+    # gh pr create --title x / ; gh issue create
+    return re.compile(rf"{COMMAND_START}(?P<{GH_GROUP}>gh\s+{subcommand}\s+create\b)")
+
+
+def gh_args(command: str, pattern: re.Pattern[str]) -> GhCreateArgs | None:
+    """gh <subcommand> create の引数を取り出す。対象外なら None
+
+    pattern は gh_create_pattern で作ったもの。
+    """
     # ヒアドキュメントの中身は命令ではないので除く。そのうえでコマンドの位置にあるものだけを対象にする
     heredocs = find_heredocs(command)
-    pattern = re.compile(rf"{COMMAND_START}(?P<gh>gh\s+{subcommand}\s+create\b)")
-    start = None
-    for match in pattern.finditer(command):
-        # 一致は直前の区切り文字から始まるため、gh 自体の位置で判定する
-        pos = match.start("gh")
-        if not in_heredoc_body(pos, heredocs):
-            start = pos
-            break
+    # 一致は直前の区切り文字から始まるため、gh 自体の位置で判定する
+    positions = (match.start(GH_GROUP) for match in pattern.finditer(command))
+    start = next((pos for pos in positions if not in_heredoc_body(pos, heredocs)), None)
     if start is None:
         return None
 
@@ -281,23 +382,45 @@ def gh_args(command: str, subcommand: str) -> dict | None:
     except ValueError:
         return None
 
-    values: dict[str, Any] = {}
-    for i, token in enumerate(tokens):
-        if token in GH_VALUE_FLAGS and i + 1 < len(tokens):
-            values[GH_VALUE_FLAGS[token]] = tokens[i + 1]
-        elif token == GH_BODY_FILE_FLAG:
-            values["body_file"] = True
-    return values
+    # 同じオプションが複数あれば、後ろのものを使う
+    values: dict[str, str] = {}
+    body_file = False
+    # 語と、その次の語 (最後の語では None) の組で読む
+    for token, following in zip_longest(tokens, tokens[1:]):
+        if token == GH_BODY_FILE_FLAG:
+            body_file = True
+        # GH_BODY_FILE_FLAG は GH_VALUE_FLAGS に含まれないため、上と両方に当てはまることは無い
+        if token in GH_VALUE_FLAGS and following is not None:
+            values[token] = following
+    return GhCreateArgs(
+        title=values.get(GH_TITLE_FLAG, ""),
+        body=None if body_file else values.get(GH_BODY_FLAG, ""),
+        base=values.get(GH_BASE_FLAG, ""),
+        head=values.get(GH_HEAD_FLAG, ""),
+    )
+
+
+# 今のブランチ名を調べるのに使う
+GIT_COMMAND: Final = "git"
+GIT_CURRENT_BRANCH_ARGS: Final = ("rev-parse", "--abbrev-ref", "HEAD")
+# git の応答を待つ上限 (秒)。hook は Bash を実行するたびに動くので、長く待たせない
+GIT_TIMEOUT_SECONDS: Final = 5
 
 
 def current_branch() -> str:
+    """今のブランチ名を返す。調べられない場合は空文字列"""
+    # subprocess と shutil の import は、合わせて数 ms かかる。使うのは gh pr create で --head が無いときだけなので、
+    # hook が動くたびに払わないよう、ここで import する
+    import shutil
+    import subprocess
+
     # PATH の検索をシェルや subprocess に任せず、見つけた絶対パスで呼ぶ
     git = shutil.which(GIT_COMMAND)
     if git is None:
         return ""
     try:
         out = subprocess.run(
-            [git, "rev-parse", "--abbrev-ref", "HEAD"],
+            [git, *GIT_CURRENT_BRANCH_ARGS],
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,
@@ -306,4 +429,4 @@ def current_branch() -> str:
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+    return out.stdout.strip() if out.returncode == EXIT_SUCCESS else ""

@@ -9,18 +9,26 @@ stdin に Claude Code のフック入力 JSON を受け取り、stdout に判定
 本文の中身の良し悪しは検査しない。
 """
 
-import json
 import re
 import shlex
 import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Final
 
 from _github_rules import (
+    ALLOW,
     COMMAND_START,
+    GIT_OPTIONS,
+    GIT_VALUE_OPTIONS,
     LABELS_PATH,
+    NEWLINE,
     RULES_DIR,
     TYPES,
-    allow,
+    HookInput,
+    Verdict,
     deny,
+    emit,
     find_heredocs,
     in_heredoc_body,
     project_dir,
@@ -30,13 +38,18 @@ from _github_rules import (
 )
 
 # スコープの候補はプロジェクトごとに違うため、形だけ見て labels.md と照合する
-SUBJECT_RE = re.compile(rf"^#(\d+) ({'|'.join(TYPES)}): (\S.*?) \(([^()\s]+)\)$")
+# #12 feat: 機能を足す (claude)。グループは順に Issue 番号、type、subject の本体、スコープ
+SUBJECT_RE: Final = re.compile(rf"^#(\d+) ({'|'.join(TYPES)}): (\S.*?) \(([^()\s]+)\)$")
+SUBJECT_TEXT_GROUP: Final = 3
+SUBJECT_SCOPE_GROUP: Final = 4
 
-# 本文とみなさない行 (トレーラ)
-TRAILER_RE = re.compile(r"^[A-Za-z-]+: .+$")
+# 本文とみなさない行 (トレーラ): Co-Authored-By: Claude <noreply@anthropic.com>
+TRAILER_RE: Final = re.compile(r"^[A-Za-z-]+: .+$")
 
 # rules/commit-subject.md
-MAX_SUBJECT_LEN = 50
+MAX_SUBJECT_LEN: Final = 50
+# subject の末尾に付けてはいけない句点
+SUBJECT_PERIODS: Final = ("。", ".")
 
 
 def rules_text(scopes: list[str]) -> str:
@@ -50,61 +63,74 @@ def rules_text(scopes: list[str]) -> str:
     )
 
 
-# 値を取る git の前置オプション (`git -C <dir> commit`) は、値と合わせて 2 語で読み飛ばす
-GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
-
-# そのほかの前置オプション (1 語): -p / --no-pager / --git-dir=.git
-# クォートの外の区切り (; & | ( )) を含めない。シェルでも語の区切りになる。含めると `(git -a(git -a...` のような
-# 入力で、( ごとに後ろを読み直して、時間が入力の長さの 2 乗に増えるため
-GIT_FLAG_OPTION = r"-[^\s;&|()]+"
-
-# 前置オプションの値: "my dir" / 'my dir' / dir
-# 選択肢の先頭の文字が重ならないようにし、- で始まる語は値にしない (バックトラックが膨らまないように)
-# クォートの外の区切りを含めない理由は、GIT_FLAG_OPTION と同じ
-GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'();&|-][^\s;&|()]*)"""
-
 # git commit / git -C dir commit / git -C "my dir" commit / git --git-dir=.git commit
-COMMIT_RE = re.compile(
-    rf"{COMMAND_START}(?P<git>git\s+"
-    rf"(?:(?:{'|'.join(GIT_VALUE_OPTIONS)})\s+{GIT_OPTION_VALUE}\s+|{GIT_FLAG_OPTION}\s+)*commit\b)"
-)
+# 値を取る前置オプションは値と合わせて 2 語で、そのほかの前置オプションは 1 語で読み飛ばす
+GIT_GROUP: Final = "git"
+COMMIT_RE: Final = re.compile(rf"{COMMAND_START}(?P<{GIT_GROUP}>git\s+{GIT_OPTIONS}commit\b)")
+
+# commit の引数を探すときの、git の後ろの最初の語の位置 (tokens[0] は git)
+GIT_ARGS_START: Final = 1
+# 値を取る前置オプションの語の数 (`-C <dir>`)
+GIT_VALUE_OPTION_WORDS: Final = 2
+COMMIT_SUBCOMMAND: Final = "commit"
 
 # ヒアドキュメントを除いた跡に置く語。本文を -m の値などと取り違えないよう、中身の代わりに置く
-HEREDOC_PLACEHOLDER = "<<HEREDOC"
+HEREDOC_PLACEHOLDER: Final = "<<HEREDOC"
 
 # git は -m を複数受け取ると、空行をはさんだ段落として連結する
-MESSAGE_PARAGRAPH_SEPARATOR = "\n\n"
+MESSAGE_PARAGRAPH_SEPARATOR: Final = "\n\n"
 
-# commit の引数の語を、ほかのコマンドから切り離す区切り
-COMMAND_SEPARATORS = {";", "&&", "||", "|", "\n"}
+# 行の継続 (\ と改行)。改行の区切りではないため、空白にしてから分ける
+LINE_CONTINUATION: Final = "\\\n"
+# commit の引数を語に分けるときの、区切りの記号と空白。改行は区切りの記号として残し、空白に含めない
+COMMIT_PUNCTUATION: Final = ";&|\n"
+COMMIT_WHITESPACE: Final = " \t\r"
+# 区切りの記号のうち、commit の引数の語を、ほかのコマンドから切り離すもの
+COMMAND_SEPARATORS: Final = frozenset({";", "&&", "||", "|", NEWLINE})
+# shlex で語に分けるとき、コメントの始まりとして扱う文字。メッセージの先頭の `#1` を読み捨てないよう、無しにする
+NO_COMMENTERS: Final = ""
+
+# オプションの始まりと、オプションの終わり (`git commit -- path`)
+SHORT_OPTION_PREFIX: Final = "-"
+LONG_OPTION_PREFIX: Final = "--"
+END_OF_OPTIONS: Final = "--"
+# 長いオプションと値をつなぐ記号 (`--message=msg`)
+OPTION_VALUE_SEPARATOR: Final = "="
 
 # メッセージを変更しない・エディタで書くため検査しない、commit の後のオプション
 # (commit の前の `git -C <dir>` はディレクトリの指定なので含めない)
-SKIP_OPTIONS = ("--no-edit", "-C", "--reuse-message", "-c", "--reedit-message", "--fixup", "--squash")
+SKIP_OPTIONS: Final = frozenset({"--no-edit", "-C", "--reuse-message", "-c", "--reedit-message", "--fixup", "--squash"})
+# 前のコミットを直すオプション。これだけならメッセージを変えない
+AMEND_OPTION: Final = "--amend"
 
 # メッセージを指定するオプション
-MESSAGE_OPTIONS = ("-m", "--message")
-MESSAGE_SOURCE_OPTIONS = ("-m", "--message", "-F", "--file")
+MESSAGE_OPTIONS: Final = frozenset({"-m", "--message"})
+MESSAGE_SOURCE_OPTIONS: Final = frozenset({"-m", "--message", "-F", "--file"})
 
 # 値を取る git commit の短いオプション。`-am msg` `-amfoo` のようにまとめて書ける
-SHORT_VALUE_OPTIONS = "mFCct"
+SHORT_VALUE_OPTIONS: Final = frozenset("mFCct")
 # 値を省略できる短いオプション (-S<keyid>、-u<mode>)。値はつなげて書いたときだけ取る
-SHORT_OPTIONAL_VALUE_OPTIONS = "Su"
+SHORT_OPTIONAL_VALUE_OPTIONS: Final = frozenset("Su")
 # 値を取る git commit の長いオプション。`--message msg` と `--message=msg` の両方を受ける
-LONG_VALUE_OPTIONS = (
-    "--message",
-    "--file",
-    "--reuse-message",
-    "--reedit-message",
-    "--fixup",
-    "--squash",
-    "--author",
-    "--date",
-    "--template",
-    "--cleanup",
-    "--trailer",
-    "--pathspec-from-file",
+LONG_VALUE_OPTIONS: Final = frozenset(
+    {
+        "--message",
+        "--file",
+        "--reuse-message",
+        "--reedit-message",
+        "--fixup",
+        "--squash",
+        "--author",
+        "--date",
+        "--template",
+        "--cleanup",
+        "--trailer",
+        "--pathspec-from-file",
+    }
 )
+
+# commit のオプションと、その値。値が無いときは None
+type CommitOption = tuple[str, str | None]
 
 
 def strip_heredocs(command: str) -> str:
@@ -117,7 +143,7 @@ def strip_heredocs(command: str) -> str:
     for heredoc in find_heredocs(command):
         edits.append((*heredoc.operator, HEREDOC_PLACEHOLDER))
         # 終わりの行は、その後ろの改行まで除く
-        edits.append((heredoc.body[0], heredoc.end + 1, ""))
+        edits.append((heredoc.body[0], heredoc.end + len(NEWLINE), ""))
 
     pieces: list[str] = []
     pos = 0
@@ -136,13 +162,9 @@ def commit_position(command: str) -> int | None:
     ヒアドキュメントの中身に現れるものは命令ではないため無視する。
     """
     heredocs = find_heredocs(command)
-    for match in COMMIT_RE.finditer(command):
-        # 一致は直前の区切り文字から始まるため、git 自体の位置で判定する
-        pos = match.start("git")
-        if in_heredoc_body(pos, heredocs):
-            continue
-        return pos
-    return None
+    # 一致は直前の区切り文字から始まるため、git 自体の位置で判定する
+    positions = (match.start(GIT_GROUP) for match in COMMIT_RE.finditer(command))
+    return next((pos for pos in positions if not in_heredoc_body(pos, heredocs)), None)
 
 
 def commit_args(command: str, commit_pos: int) -> list[str] | None:
@@ -150,23 +172,21 @@ def commit_args(command: str, commit_pos: int) -> list[str] | None:
 
     クォートを閉じていないなど、語に分けられない場合は None を返す。
     """
-    # 行の継続 (\ と改行) は改行の区切りではないため、空白にしてから分ける
-    text = strip_heredocs(command[commit_pos:]).replace("\\\n", " ")
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|\n")
+    text = strip_heredocs(command[commit_pos:]).replace(LINE_CONTINUATION, " ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=COMMIT_PUNCTUATION)
     lexer.whitespace_split = True
-    lexer.whitespace = " \t\r"
-    # メッセージの先頭の `#1` をコメントとして読み捨てないようにする
-    lexer.commenters = ""
+    lexer.whitespace = COMMIT_WHITESPACE
+    lexer.commenters = NO_COMMENTERS
     try:
         tokens = list(lexer)
     except ValueError:
         return None
 
-    # tokens[0] は git。値を取る前置オプションを読み飛ばして commit を探す
-    i = 1
-    while i < len(tokens) and tokens[i] != "commit":
-        i += 2 if tokens[i] in GIT_VALUE_OPTIONS else 1
-    args = []
+    # 値を取る前置オプションを読み飛ばして commit を探す
+    i = GIT_ARGS_START
+    while i < len(tokens) and tokens[i] != COMMIT_SUBCOMMAND:
+        i += GIT_VALUE_OPTION_WORDS if tokens[i] in GIT_VALUE_OPTIONS else 1
+    args: list[str] = []
     for token in tokens[i + 1 :]:
         if token in COMMAND_SEPARATORS:
             break
@@ -174,55 +194,67 @@ def commit_args(command: str, commit_pos: int) -> list[str] | None:
     return args
 
 
-def commit_options(args: list[str]) -> list[tuple[str, str | None]]:
+def commit_options(args: list[str]) -> list[CommitOption]:
     """git commit の引数を (オプション, 値) の並びに分ける
 
     `-am msg` は ("-a", None), ("-m", "msg")、`-amfoo` は ("-a", None), ("-m", "foo") になる。
     値の中身 (-m のメッセージなど) をオプションと読み違えないよう、値は語ごと読み飛ばす。
     オプションでない語 (パス) と `--` より後は含めない。値が無いときは None にする。
     """
-    options: list[tuple[str, str | None]] = []
-    i = 0
-    while i < len(args):
-        token = args[i]
-        i += 1
-        if token == "--":
+    options: list[CommitOption] = []
+    words = iter(args)
+    for token in words:
+        if token == END_OF_OPTIONS:
             break
-        if token.startswith("--"):
-            name, eq, value = token.partition("=")
-            if eq:
-                options.append((name, value))
-            elif name in LONG_VALUE_OPTIONS:
-                options.append((name, args[i] if i < len(args) else None))
-                i += 1
-            else:
-                options.append((name, None))
-        elif token.startswith("-") and len(token) > 1:
-            # まとめた短いオプションは 1 文字ずつ見る。値を取るものの後ろは、すべてその値
-            for j, char in enumerate(token[1:], start=2):
-                rest = token[j:]
-                if char in SHORT_VALUE_OPTIONS:
-                    if rest:
-                        options.append((f"-{char}", rest))
-                    else:
-                        options.append((f"-{char}", args[i] if i < len(args) else None))
-                        i += 1
-                    break
-                if char in SHORT_OPTIONAL_VALUE_OPTIONS:
-                    options.append((f"-{char}", rest or None))
-                    break
-                options.append((f"-{char}", None))
+        if token.startswith(LONG_OPTION_PREFIX):
+            options.append(long_option(token, words))
+            continue
+        # オプションでない語 (パス) と、`-` だけの語 (標準入力を表す) は読み飛ばす
+        if not token.startswith(SHORT_OPTION_PREFIX) or token == SHORT_OPTION_PREFIX:
+            continue
+        options.extend(short_options(token.removeprefix(SHORT_OPTION_PREFIX), words))
+    return options
+
+
+def long_option(token: str, words: Iterator[str]) -> CommitOption:
+    """長いオプション (`--message=msg`、`--message msg`、`--amend`) を (オプション, 値) にする
+
+    値を `=` でつながず、値を取るオプションなら、次の語 (words から取る) が値になる。
+    """
+    name, eq, value = token.partition(OPTION_VALUE_SEPARATOR)
+    if eq:
+        return (name, value)
+    if name in LONG_VALUE_OPTIONS:
+        return (name, next(words, None))
+    return (name, None)
+
+
+def short_options(cluster: str, words: Iterator[str]) -> list[CommitOption]:
+    """まとめた短いオプション (`-am` の am) を 1 文字ずつ分ける
+
+    値を取るものの後ろは、すべてその値。後ろに文字が無ければ、次の語 (words から取る) が値になる。
+    """
+    options: list[CommitOption] = []
+    for index, char in enumerate(cluster):
+        name = f"{SHORT_OPTION_PREFIX}{char}"
+        if char in SHORT_VALUE_OPTIONS:
+            # 値はこの文字の後ろすべて
+            options.append((name, cluster[index + 1 :] or next(words, None)))
+            break
+        if char in SHORT_OPTIONAL_VALUE_OPTIONS:
+            options.append((name, cluster[index + 1 :] or None))
+            break
+        options.append((name, None))
     return options
 
 
 def skips_check(args: list[str]) -> bool:
     """メッセージを変更しない・エディタで書く commit かを返す"""
-    names = [name for name, _ in commit_options(args)]
-    if any(name in SKIP_OPTIONS for name in names):
+    names = {name for name, _ in commit_options(args)}
+    if not SKIP_OPTIONS.isdisjoint(names):
         return True
     # --amend だけならメッセージを変えない (-m などがあれば、そのメッセージを検査する)
-    has_message = any(name in MESSAGE_SOURCE_OPTIONS for name in names)
-    return "--amend" in names and not has_message
+    return AMEND_OPTION in names and MESSAGE_SOURCE_OPTIONS.isdisjoint(names)
 
 
 def extract_message(command: str, commit_pos: int, args: list[str]) -> str | None:
@@ -240,84 +272,80 @@ def extract_message(command: str, commit_pos: int, args: list[str]) -> str | Non
     return MESSAGE_PARAGRAPH_SEPARATOR.join(messages) if messages else None
 
 
-def main():
-    payload = read_payload()
-    # 想定外の形の入力は検査できないので通す
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
-        allow()
+def has_body(lines: list[str]) -> bool:
+    """subject の後ろの行に、空行とトレーラ以外の行があるかを返す"""
+    return any(line and not TRAILER_RE.match(line) for line in map(str.strip, lines))
 
-    command = text_value(payload.get("tool_input", {}), "command")
-    # コマンドの先頭かシェルの区切りの直後にあるものだけを対象にする (文字列に含むだけの誤検知を避ける)
-    commit_pos = commit_position(command)
-    if commit_pos is None:
-        allow()
 
-    args = commit_args(command, commit_pos)
-    if args is None:
-        allow()
-
-    # メッセージを変更しない・エディタで書く場合は検査しない
-    if skips_check(args):
-        allow()
-
-    message = extract_message(command, commit_pos, args)
-    if message is None:
-        allow()
-
-    root = project_dir(payload)
+def check_message(message: str, root: Path) -> Verdict:
+    """コミットメッセージが規約に沿うかを見る"""
     labels_path = root / LABELS_PATH
     if not labels_path.is_file():
-        deny(
+        return deny(
             f"ラベルの表 {LABELS_PATH} がありません。/gh-flow:setup を実行して作成してください。",
             rules_text([]),
         )
-    scopes = [label["name"] for label in read_labels(labels_path)]
+    scopes = [label.name for label in read_labels(labels_path)]
     if not scopes:
-        deny(f"{LABELS_PATH} からラベルの表を読み取れませんでした。", rules_text([]))
+        return deny(f"{LABELS_PATH} からラベルの表を読み取れませんでした。", rules_text([]))
     rules = rules_text(scopes)
 
-    subject = message.strip().splitlines()[0].strip() if message.strip() else ""
+    lines = message.strip().splitlines()
+    subject = lines[0].strip() if lines else ""
 
     if not subject:
-        deny("コミットメッセージが空です。", rules)
+        return deny("コミットメッセージが空です。", rules)
 
     matched = SUBJECT_RE.match(subject)
     if not matched:
-        deny(f"コミットメッセージの subject が規約に合っていません: {subject!r}", rules)
+        return deny(f"コミットメッセージの subject が規約に合っていません: {subject!r}", rules)
 
-    scope = matched.group(4)
+    scope = matched.group(SUBJECT_SCOPE_GROUP)
     if scope not in scopes:
         reason = f"スコープ {scope!r} は {LABELS_PATH} にありません。"
         if (root / scope).is_dir():
             reason += f"\n  直下に {scope}/ があります。/gh-flow:setup でラベルを追加してください。"
-        deny(reason, rules)
+        return deny(reason, rules)
 
-    if matched.group(3).endswith(("。", ".")):
-        deny(f"subject の末尾に句点をつけないでください: {subject!r}", rules)
+    if matched.group(SUBJECT_TEXT_GROUP).endswith(SUBJECT_PERIODS):
+        return deny(f"subject の末尾に句点をつけないでください: {subject!r}", rules)
 
-    lines = message.strip().splitlines()[1:]
-    body = [line for line in lines if line.strip() and not TRAILER_RE.match(line.strip())]
-    if not body:
-        deny(
+    if not has_body(lines[1:]):
+        return deny(
             "本文がありません。subject の後に空行をあけて、何が問題だったか・どう変更したかを書いてください。",
             rules,
         )
 
     if len(subject) > MAX_SUBJECT_LEN:
-        print(
-            json.dumps(
-                {
-                    "systemMessage": (
-                        f"subject が {len(subject)} 文字です ({MAX_SUBJECT_LEN} 文字以内が目安): {subject}"
-                    )
-                },
-                ensure_ascii=False,
-            )
+        return Verdict(
+            system_message=f"subject が {len(subject)} 文字です ({MAX_SUBJECT_LEN} 文字以内が目安): {subject}"
         )
-        sys.exit(0)
+    return ALLOW
 
-    allow()
+
+def check(payload: HookInput) -> Verdict:
+    """Bash のコマンドの git commit のメッセージを検査する"""
+    command = text_value(payload.get("tool_input", {}), "command")
+    # コマンドの先頭かシェルの区切りの直後にあるものだけを対象にする (文字列に含むだけの誤検知を避ける)
+    commit_pos = commit_position(command)
+    if commit_pos is None:
+        return ALLOW
+
+    args = commit_args(command, commit_pos)
+    # メッセージを変更しない・エディタで書く場合は検査しない
+    if args is None or skips_check(args):
+        return ALLOW
+
+    message = extract_message(command, commit_pos, args)
+    if message is None:
+        return ALLOW
+    return check_message(message, project_dir(payload))
+
+
+def main() -> int:
+    payload = read_payload()
+    return emit(ALLOW if payload is None else check(payload))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

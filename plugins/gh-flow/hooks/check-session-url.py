@@ -7,75 +7,64 @@
 含まれていれば permissionDecision: deny を返してやり直させる。
 """
 
-import io
 import json
 import re
 import shlex
 import sys
+from itertools import zip_longest
 from pathlib import Path
-from typing import NoReturn
+from typing import Final
 
-PATTERN = "claude.ai/code/session"
+from _github_rules import (
+    ALLOW,
+    COMMAND_START,
+    GIT_OPTIONS,
+    HookInput,
+    Verdict,
+    emit,
+    read_payload,
+    text_value,
+)
 
-# git の前置オプションのうち、値を取るもの (-C dir など)。値と合わせて 2 語として読み飛ばす
-GIT_VALUE_OPTION = r"(?:-C|-c|--git-dir|--work-tree|--namespace)"
+# 含まれていてはいけない、Claude のセッション URL の部分
+SESSION_URL: Final = "claude.ai/code/session"
 
-# 前置オプションの値: "my dir" / 'my dir' / dir
-# - で始まる語は値にしない。`-C -C -C ...` が値と 1 語のオプションのどちらとしても読めると、
-# 読み方の組み合わせを試して、時間が語の数の指数で増えるため
-# クォートの外の区切り (; & | ( )) を含めない。シェルでも語の区切りになる。含めると `(git -a(git -a...` のような
-# 入力で、( ごとに後ろを読み直して、時間が入力の長さの 2 乗に増えるため
-GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'();&|-][^\s;&|()]*)"""
-
-# そのほかの前置オプション (1 語): -p / --no-pager / --git-dir=.git。区切りを含めない理由は上と同じ
-GIT_FLAG_OPTION = r"-[^\s;&|()]+"
+FOUND: Final = Verdict(
+    deny_reason=(
+        "Claude のセッション URL (claude.ai/code/session_...) が含まれています。\n"
+        "コミットメッセージにも Issue・PR の本文とコメントにも書かないでください。\n"
+        "PR 本文の末尾は 🤖 Generated with [Claude Code](https://claude.com/claude-code) "
+        "の 1 行だけにします。"
+    )
+)
 
 # コマンドの位置 (先頭か、; & | ( 改行 の直後) にある git commit / gh pr / gh issue / gh api
-# 区切りの後の空白に改行を含めない。改行が続く入力で、改行ごとに残りの改行を読み直さないようにするため
-TARGET = re.compile(
-    r"(?:^|[;&|(]|\n)[^\S\n]*"
-    rf"(?:git\s+(?:{GIT_VALUE_OPTION}\s+{GIT_OPTION_VALUE}\s+|{GIT_FLAG_OPTION}\s+)*commit\b"
-    r"|gh\s+(?:pr|issue|api)\b)"
-)
+# git の前置オプション (-C dir、--no-pager など) は読み飛ばす
+TARGET: Final = re.compile(rf"{COMMAND_START}(?:git\s+{GIT_OPTIONS}commit\b|gh\s+(?:pr|issue|api)\b)")
 
 # 値がそのままファイルのパスになるフラグ
-PATH_FLAGS = ("--body-file", "--input", "--file")
+PATH_FLAGS: Final = frozenset({"--body-file", "--input", "--file"})
 
 # gh pr / gh issue / git commit では -F がファイル、gh api の -F / --field は key=value か key=@path
-FIELD_FLAGS = ("-F", "--field")
+FIELD_FLAGS: Final = frozenset({"-F", "--field"})
 
+# フラグと値をつなぐ記号 (--body-file=path、-F key=value)
+OPTION_VALUE_SEPARATOR: Final = "="
+# gh api の -F で、値をファイルから読む書き方 (body=@path)
+FIELD_FILE_SEPARATOR: Final = "=@"
+# 標準入力を表すパス。中身はここでは読めない
+STDIN_PATH: Final = "-"
+
+# GitHub MCP のツールの名前の始まり
+GITHUB_MCP_PREFIX: Final = "mcp__github__"
 # GitHub MCP 以外で GitHub に書き込む MCP のツール
-OTHER_GITHUB_TOOLS = (
-    "mcp__claude_ai_Mermaid_Chart__create_pr",
-    "mcp__claude_ai_Mermaid_Chart__create_issue",
-    "mcp__claude_ai_Mermaid_Chart__push_file",
+OTHER_GITHUB_TOOLS: Final = frozenset(
+    {
+        "mcp__claude_ai_Mermaid_Chart__create_pr",
+        "mcp__claude_ai_Mermaid_Chart__create_issue",
+        "mcp__claude_ai_Mermaid_Chart__push_file",
+    }
 )
-
-
-def allow() -> NoReturn:
-    print(json.dumps({}))
-    sys.exit(0)
-
-
-def deny() -> NoReturn:
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": (
-                        "Claude のセッション URL (claude.ai/code/session_...) が含まれています。\n"
-                        "コミットメッセージにも Issue・PR の本文とコメントにも書かないでください。\n"
-                        "PR 本文の末尾は 🤖 Generated with [Claude Code](https://claude.com/claude-code) "
-                        "の 1 行だけにします。"
-                    ),
-                }
-            },
-            ensure_ascii=False,
-        )
-    )
-    sys.exit(0)
 
 
 def referenced_files(command: str) -> list[str]:
@@ -85,67 +74,63 @@ def referenced_files(command: str) -> list[str]:
     except ValueError:
         return []
 
-    paths = []
-    for i, token in enumerate(tokens):
-        flag, sep, inline = token.partition("=")
+    paths: list[str] = []
+    # 語と、その次の語 (最後の語では None) の組で読む
+    for token, value in zip_longest(tokens, tokens[1:]):
+        # --body-file=path
+        flag, sep, inline = token.partition(OPTION_VALUE_SEPARATOR)
         if flag in PATH_FLAGS and sep:
             paths.append(inline)
             continue
-
-        if i + 1 >= len(tokens):
+        # 値の無い、最後の語
+        if value is None:
             continue
-        value = tokens[i + 1]
+        # --body-file path
         if token in PATH_FLAGS:
             paths.append(value)
-        elif token in FIELD_FLAGS:
-            if "=@" in value:
-                paths.append(value.split("=@", 1)[1])
-            elif "=" not in value:
-                paths.append(value)
-    return [path for path in paths if path != "-"]
+            continue
+        if token not in FIELD_FLAGS:
+            continue
+        # gh api の -F body=@path
+        if FIELD_FILE_SEPARATOR in value:
+            _, _, path = value.partition(FIELD_FILE_SEPARATOR)
+            paths.append(path)
+            continue
+        # gh pr / gh issue / git commit の -F path (gh api の -F key=value は除く)
+        if OPTION_VALUE_SEPARATOR not in value:
+            paths.append(value)
+    return [path for path in paths if path != STDIN_PATH]
 
 
-def main():
-    # ロケールが UTF-8 でない環境でも日本語を読み書きできるよう、入出力を UTF-8 にする
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
+def file_contains(path: str, text: str) -> bool:
+    """ファイルに text が含まれるかを返す。読めないファイルは含まないものとする"""
     try:
-        payload = json.loads(sys.stdin.buffer.read())
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        allow()
-    # 想定外の形の入力は検査できないので通す
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
-        allow()
+        return text in Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
 
-    tool = payload.get("tool_name", "")
-    if not isinstance(tool, str):
-        tool = ""
+
+def check(payload: HookInput) -> Verdict:
+    """GitHub に書き込む MCP のツールの引数と、Bash の git commit / gh のコマンドと渡したファイルを検査する"""
+    tool = text_value(payload, "tool_name")
     tool_input = payload.get("tool_input", {})
 
-    if tool.startswith("mcp__github__") or tool in OTHER_GITHUB_TOOLS:
-        if PATTERN in json.dumps(tool_input, ensure_ascii=False):
-            deny()
-        allow()
+    if tool.startswith(GITHUB_MCP_PREFIX) or tool in OTHER_GITHUB_TOOLS:
+        return FOUND if SESSION_URL in json.dumps(tool_input, ensure_ascii=False) else ALLOW
 
-    command = tool_input.get("command", "")
-    if not isinstance(command, str):
-        command = ""
+    command = text_value(tool_input, "command")
     if not TARGET.search(command):
-        allow()
+        return ALLOW
 
-    if PATTERN in command:
-        deny()
+    if SESSION_URL in command or any(file_contains(path, SESSION_URL) for path in referenced_files(command)):
+        return FOUND
+    return ALLOW
 
-    for path in referenced_files(command):
-        try:
-            if PATTERN in Path(path).expanduser().read_text(encoding="utf-8"):
-                deny()
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
 
-    allow()
+def main() -> int:
+    payload = read_payload()
+    return emit(ALLOW if payload is None else check(payload))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
