@@ -1,0 +1,63 @@
+name: ci-python
+
+# プラグインの hooks とスキルのスクリプト (Python) を静的に検査する。設定は pyproject.toml
+
+on:
+  pull_request:
+    paths:
+      - "**.py"
+      - pyproject.toml
+      - .github/workflows/ci-python.yaml
+  push:
+    branches: [main]
+    paths:
+      - "**.py"
+      - pyproject.toml
+      - .github/workflows/ci-python.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 検査ツールのバージョン。上げるときは手元でも同じ版で通してから変える
+  RUFF_VERSION: "0.17.6"
+  MYPY_VERSION: "2.4.1"
+  # プラグインが動く最低の Python。pyproject.toml の target-version / python_version と揃える
+  MIN_PYTHON: "3.12"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: ruff check
+        run: uvx "ruff@${RUFF_VERSION}" check --output-format=github .
+
+      - name: ruff format
+        run: uvx "ruff@${RUFF_VERSION}" format --check .
+
+      - name: mypy
+        run: uvx "mypy@${MYPY_VERSION}"
+
+      # ruff と mypy は新しい構文を見落とすことがあるため、最低の版で実際にコンパイルする
+      - name: compile on the minimum Python
+        run: git ls-files -z '*.py' | xargs -0 uv run --no-project --python "${MIN_PYTHON}" -m py_compile
+
+      # hooks から直接実行するスクリプトは実行権限が要る (.claude/rules/plugins.md)
+      - name: hook scripts are executable
+        run: |
+          bad=$(git ls-files -s 'plugins/*/hooks/*.py' | awk '$1 != "100755" && $4 !~ /\/_/ {print $4}')
+          if [ -n "$bad" ]; then
+            echo "::error::実行権限がありません: $bad"
+            exit 1
+          fi

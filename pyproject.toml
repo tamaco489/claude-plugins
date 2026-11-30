@@ -1,0 +1,14 @@
+# hooks とスキルのスクリプトの静的検査 (ruff、mypy) の設定。CI は .github/workflows/ci-python.yaml
+# プラグインは利用者の python3 で動くため、標準ライブラリだけを使い、3.12 で動く書き方にする
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["plugins"]
+check_untyped_defs = true
