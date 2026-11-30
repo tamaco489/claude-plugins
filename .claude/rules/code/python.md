@@ -23,6 +23,8 @@
 どちらも、**プラグインを入れた利用者の環境の `python3`** で動く。このリポジトリの手元の環境で動くわけではない。
 そのため、利用者の環境に何が入っているかを前提にできない。これが「標準ライブラリだけ」「3.12 で動く」の理由になっている。
 
+このほかに、リポジトリの CI だけで使うスクリプトが `scripts/` にある (`scripts/check-python-vulns.py`)。利用者の環境では動かないが、同じ決まり (標準ライブラリだけ、3.12 で動く) で書き、同じ静的検査を通す。
+
 ## 実行環境
 
 ### Python のバージョン
@@ -31,7 +33,9 @@
   - 例: 3.13 で入った標準ライブラリの関数、3.14 で入った構文 (テンプレート文字列 `t"..."` など)
 - 3.12 までにある書き方は使ってよい。むしろ積極的に使う
   - 例: `X | None` の型注釈、`match` 文、`list[str]` のような組み込み型の型注釈
-- バージョンは `pyproject.toml` (ruff の `target-version`、mypy の `python_version`) と、`scripts/check-python.sh` の `MIN_PYTHON` で決めている。**変えるときは 3 か所を一緒に変える**
+- バージョンは `pyproject.toml` (ruff の `target-version`、mypy の `python_version`) と、`scripts/check-python.sh` の `MIN_PYTHON` で決めている。**3.12 をやめるときは 3 か所を一緒に変える**
+  - `pyproject.toml` はマイナー版まで (`py312`、`3.12`)、`MIN_PYTHON` はパッチ版まで (`3.12.16`) 書く。`MIN_PYTHON` は CI で実際に動かす版を決めるため
+  - `MIN_PYTHON` のパッチ版は Renovate が上げる。3.12 系の中だけで上げ、マイナー版は上げない (`github/dependencies.md`)
 
 ### 依存パッケージ
 
@@ -218,7 +222,7 @@ LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*(.+?)
 - **ruff format は、Markdown の中の Python のコード例 (言語を `python` と書いたコードブロック) も整形の対象にする。** 規約やドキュメントにコード例を書いたときも、同じ検査を通す
 - コンパイルと実行権限の検査は、git が知っているファイル (`git ls-files`) だけを見る。新しく作ったファイルは、`git add` してから流す
 - `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く
-- **ruff と mypy の版は `scripts/check-python.sh` の先頭だけで持つ。** 上げるときは、そこだけを変える
+- **ruff と mypy の版は `scripts/check-python.sh` の先頭だけで持つ。** 版は Renovate が上げる。手で上げるときも、そこだけを変える (`github/dependencies.md`)
 
 ## 動作確認
 

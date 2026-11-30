@@ -1,0 +1,61 @@
+# CI の道具の版と脆弱性
+
+CI で使う道具の版は Renovate が自動で上げ、CI の Python の既知の脆弱性は週に 1 回の workflow が知らせる。
+プラグイン自体は標準ライブラリだけで動くため、依存パッケージは無い。ここで扱うのは CI の道具だけ。
+
+## Renovate が上げるもの
+
+設定は直下の `renovate.json` にある。
+
+| 対象                                     | 置き場所                                                    | 版の書き方                             |
+| ---------------------------------------- | ----------------------------------------------------------- | -------------------------------------- |
+| `actions/checkout`、`astral-sh/setup-uv` | `.github/workflows/*.yaml`                                  | SHA で固定し、版を行末のコメントに書く |
+| ruff、mypy                               | `scripts/check-python.sh` の `RUFF_VERSION`、`MYPY_VERSION` | 直前の行に `# renovate:` の注釈        |
+| CI の Python                             | `scripts/check-python.sh` の `MIN_PYTHON`                   | 直前の行に `# renovate:` の注釈        |
+
+- `scripts/check-python.sh` の版は、Renovate の customManagers (regex) で読む。**版の変数を足すときは、直前の行に `# renovate: datasource=<datasource> depName=<名前>` を書く。** 注釈が無い変数は上げられない
+- **Python は 3.12 系のパッチ版だけを上げる** (`allowedVersions`)。3.12 は「利用者の環境で動く最低の版」(`code/python.md`) で、上げるものではない
+- action を足すときも、SHA で固定し、行末に `# v<版>` を書く。版のコメントが無い SHA は、Renovate が上げない
+
+## 自動でマージする条件
+
+| 更新の種類                                      | 自動でマージするか          |
+| ----------------------------------------------- | --------------------------- |
+| パッチ版 (`3.12.16` → `3.12.17` など)           | する                        |
+| action の SHA だけの更新 (タグの付け直し)       | する                        |
+| マイナー版以上 (ruff の `0.17` → `0.18` を含む) | しない。PR を見てマージする |
+
+- 自動でマージするのは、必須の検査 (`ci-python`) が通ってから。**ブランチ保護で `ci-python` を必須にしていないと、検査を待たずにマージされる**
+- ruff は 0.x のため、マイナー版でも挙動が変わることがある。自動でマージしない
+- PR のタイトルとコミットメッセージは `ci: update dependency <名前> to <版> (repo)` の形になる (`github/workflow.md` の形式に合わせている)
+- 自動でマージしない更新と、保留中の更新は、Renovate が作る Issue「Dependency Dashboard」に一覧が出る
+
+## Python の脆弱性の知らせ
+
+`.github/workflows/python-vulns.yaml` が、毎週月曜 09:00 (日本時間) に `scripts/check-python-vulns.py` を流す。Actions の画面から手動でも流せる。
+
+- `MIN_PYTHON` の版のタグ (`python/cpython` の `v<版>`) のコミットで、OSV に既知の脆弱性を問い合わせる
+- 脆弱性があれば、ラベル `python-vulns` の Issue を作る。既にあれば本文を更新し、無くなったら閉じる
+- Issue の本文には、調べた版、件数、CVE ごとの概要と OSV のリンク、最新のパッチ版で直るかが書いてある
+
+手元で流すときは、次のコマンドを使う。
+
+```sh
+scripts/check-python-vulns.py
+```
+
+### Issue が来たら
+
+| 「直るか」の列 | すること                                                                          |
+| -------------- | --------------------------------------------------------------------------------- |
+| 直る           | 最新のパッチ版に上げる。Renovate の PR があればマージし、無ければ下の手順で上げる |
+| 直らない       | 3.12 系の修正版を待つ。CI で使うだけなので、影響が無いかを概要で確かめる          |
+
+## Python の版を上げる手順
+
+Renovate の PR を待たずに上げるときの手順。
+
+1. `scripts/check-python.sh` の `MIN_PYTHON` を、3.12 系の新しいパッチ版にする (例: `3.12.17`)
+2. `scripts/check-python.sh` を流し、`compile on Python <版>` が通ることを確かめる (uv がその版を取れるか)
+3. `scripts/check-python-vulns.py` を流し、件数を確かめる
+4. `pyproject.toml` の `target-version` (`py312`) と `python_version` (`3.12`) は変えない。パッチ版は書かない
