@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "assignees": ["tamaco489"],
+  "semanticCommits": "disabled",
+  "commitMessagePrefix": "ci:",
+  "commitMessageAction": "update",
+  "commitMessageSuffix": "(repo)",
+  "separateMinorPatch": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "scripts/check-python.sh の、# renovate: の注釈を付けた版の変数 (ruff、mypy、Python)",
+      "managerFilePatterns": ["/^scripts/check-python\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n[A-Z_]+=\"(?<currentValue>[^\"]+)\""
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "パッチ版と、action の SHA だけの更新は自動でマージする (ci-python が通ってから)",
+      "matchUpdateTypes": ["patch", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "Python は 3.12 系のパッチ版だけを上げる。3.12 は利用者の環境で動く最低の版なので、マイナー版は上げない",
+      "matchDatasources": ["python-version"],
+      "matchDepNames": ["python"],
+      "allowedVersions": "/^3\\.12\\.\\d+$/"
+    }
+  ]
+}

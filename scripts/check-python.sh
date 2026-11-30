@@ -13,7 +13,10 @@
 set -euo pipefail
 
 # 検査ツールの版。上げるときは、このファイルだけを変える
+# 版は Renovate が上げる (renovate.json)。直前の行の `# renovate:` の注釈で、どこから版を引くかを伝えている
+# renovate: datasource=pypi depName=ruff
 RUFF_VERSION="0.17.6"
+# renovate: datasource=pypi depName=mypy
 MYPY_VERSION="2.4.1"
 # プラグインが動く最低の Python。pyproject.toml の target-version / python_version と揃える
 MIN_PYTHON="3.12"
