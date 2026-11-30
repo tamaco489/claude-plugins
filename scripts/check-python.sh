@@ -18,8 +18,10 @@ set -euo pipefail
 RUFF_VERSION="0.17.6"
 # renovate: datasource=pypi depName=mypy
 MYPY_VERSION="2.4.1"
-# プラグインが動く最低の Python。pyproject.toml の target-version / python_version と揃える
-MIN_PYTHON="3.12"
+# プラグインが動く最低の Python。pyproject.toml の target-version / python_version (3.12) と揃える
+# CI で使う版を決めるため、パッチ版まで固定する。Renovate は 3.12 系のパッチ版だけを上げる
+# renovate: datasource=python-version depName=python versioning=python
+MIN_PYTHON="3.12.16"
 
 cd "$(git rev-parse --show-toplevel)"
 
