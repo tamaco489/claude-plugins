@@ -175,6 +175,74 @@ LABEL_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*(.+?)
 - 関数は 1 つのことだけをする。`main()` は入力を読み、検査の関数を呼び、判定を返すだけにする
 - 書き換えられるグローバル変数を持たない
 
+### 分岐の書き方
+
+**`elif` と `else` をできるだけ使わず、条件を反転した早期 return (ガード節) で書く。** 冗長になってもよい。
+
+- 関数の頭に「対象外なら抜ける」を並べ、本筋の処理を浅いインデントに置く
+- `return` の代わりに、ループの中では `continue` / `break`、異常なら `raise` で抜けてよい
+- 分岐が続くときは、`elif` でつながず、独立した `if` を並べる
+
+```python
+# 良い例: 対象外を先に抜け、本筋を浅いインデントに置く
+def check_terraform(cmd: str, args: list[str]) -> str | None:
+    words = non_flags(args)
+    if not words:
+        return None
+    if words[0] in TERRAFORM_DENY:
+        return f"{cmd} {words[0]}"
+    if words[0] != TERRAFORM_STATE:
+        return None
+    if len(words) < TERRAFORM_STATE_WORDS:
+        return None
+    if words[1] in TERRAFORM_STATE_DENY:
+        return f"{cmd} {TERRAFORM_STATE} {words[1]}"
+    return None
+
+
+# 悪い例: elif と else で入れ子が深くなる
+def check_terraform_nested(cmd: str, args: list[str]) -> str | None:
+    words = non_flags(args)
+    if words:
+        if words[0] in TERRAFORM_DENY:
+            return f"{cmd} {words[0]}"
+        elif words[0] == TERRAFORM_STATE and len(words) > 1:
+            if words[1] in TERRAFORM_STATE_DENY:
+                return f"{cmd} {TERRAFORM_STATE} {words[1]}"
+            else:
+                return None
+    else:
+        return None
+    return None
+```
+
+`elif` を独立した `if` に書き換えるときの注意。
+
+- **前の分岐が `return` などで必ず抜けることを確かめる。** 抜けない分岐を独立した `if` にすると、両方の本体が実行されて動作が変わる。抜けない場合は、その部分を関数に切り出して `return` で抜ける形にする
+- 同じ値で分岐するだけの連鎖 (コマンド名ごとに別の関数を呼ぶ、など) は、値から処理への対応を名前付きの定数の辞書にしてもよい。読みやすいほうを選ぶ
+- 値を選ぶだけなら、条件式 (`x = a if cond else b`) のままでよい。無理に分けない
+
+### 定数 (マジックナンバー・マジック文字列を使わない)
+
+**意味の書かれていない数値や文字列を、コードの中に直接書かない。** 名前付きの定数にし、何を表すかのコメントを付ける。
+
+- 比較や添字に使う数値 (`len(words) < 2`、`args[:2]`、`depth < 3`)、比較に使う文字列 (`"-c"`、`"--"`、`"release/"`)、コマンド名やオプション名のすべてが対象
+- 定数はファイルの先頭にまとめる (上の「構成」)
+- 何度も使わない値でも定数にする。名前が、その値が何を表すかの説明になる
+- ruff の `PLR2004` が、比較に使う名前の無い数値を見つける。文字列やほかの使い方は見つけないので、書く人が気を付ける
+
+```python
+# 良い例
+# シェルに文字列のコマンドを渡すオプション (bash -c '...')
+SHELL_COMMAND_OPTION = "-c"
+# bash -c の中の bash -c ... を追う深さの上限
+MAX_NESTED_DEPTH = 3
+
+# 悪い例
+if "-c" in args and depth < 3:
+    ...
+```
+
 ### 型注釈
 
 - **関数の引数と戻り値には型注釈を付ける。** mypy が検査する
