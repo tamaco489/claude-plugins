@@ -23,7 +23,44 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 
 - コマンドは `;` `&&` `||` `|` `()` と改行で区切り、区切りごとに先頭のコマンドを見る
 - heredoc の本文とクォートの中の文字は、コマンドとして扱わない (コミットメッセージの中の `terraform apply` などで止めないため)
-- `bash -c` / `sh -c` に渡した文字列は、中身も同じように調べる
+  - heredoc の本文は、開始の次の行から、区切りの語だけの行 (`<<-` なら先頭のタブを許す) の手前まで。終わりの行が無いものは heredoc として扱わず、中も調べる
+- 後ろのコマンドを実行するだけの前置きは、オプションとその値を読み飛ばして外す: `env` `sudo` `doas` `time` `nohup` `command` `builtin` `exec` `xargs` `nice` `timeout` (時間も読み飛ばす) `stdbuf` `caffeinate` `ionice` `setsid`、`aws-vault exec` (プロファイルも読み飛ばす)、`direnv exec` (ディレクトリも読み飛ばす)、`A=b` の代入
+
+### 中身も調べるもの
+
+次の中身は、コマンドとして同じように調べる。
+
+| 書き方                                                | 例 (どれも止める)                                     |
+| ----------------------------------------------------- | ----------------------------------------------------- |
+| `bash` / `sh` / `zsh` の `-c` (`-lc` などを含む)      | `bash -lc 'terraform apply'`                          |
+| `bash` / `sh` / `zsh` に渡す heredoc とヒアストリング | `bash <<EOF` + 本文に `terraform apply`、`sh <<< '…'` |
+| バッククォートのコマンド置換                          | `` echo `aws s3 rm s3://b/x` ``                       |
+| ダブルクォートの中の `$(...)`                         | `echo "$(terraform apply)"`                           |
+| `eval` の引数                                         | `eval 'aws s3 rm s3://b/x'`                           |
+| `find` の `-exec` `-execdir` `-ok` `-okdir`           | `find . -exec aws s3 rm s3://b/{} \;`                 |
+| `bash` / `sh` / `zsh` に渡すスクリプトのファイル名    | `bash deploy.sh` (設定の `deny_scripts` にあるとき)   |
+
+- シェルに渡さない heredoc (`cat <<EOF > notes.md`) の本文と、シングルクォートの中やバックスラッシュを付けたバッククォート (``git commit -m 'use `terraform apply`'``) は調べない
+- 入れ子 (`bash -c` の中の `eval` など) は 3 段まで調べる。それより深いものは調べずに通す
+
+### 止められないもの
+
+文字として書かれていない中身や、上に挙げていない実行のしかたは調べない。判断できないものを一律に止めると、普段の作業まで止まるため。
+
+- 中身が変数やコマンドの結果のもの: `eval "$CMD"`、`bash -c "$CMD"`、`` `which terraform` apply ``
+- パイプやファイルでシェルに渡すもの: `echo 'terraform apply' | bash`、`cat <<EOF | sh`、`bash script.sh` の中身
+- 上の表と前置きの一覧にない、ほかのコマンドを実行するツール: `watch`、`env -S '…'`、`ssh` など
+- クォートしていない heredoc (`<<EOF`) の本文の中のコマンド置換
+- 4 段以上の入れ子
+
+## hook の構成
+
+| ファイル                     | 役割                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `hooks/block-aws-changes.py` | hook の入口。`python3 -E -s` で起動し、`_aws_guard.py` を読んで呼ぶだけ |
+| `hooks/_aws_guard.py`        | 検査の本体 (上の「止めるもの・通すもの」)                               |
+
+止めるときは、止めた操作を stderr に書き、終了コード 2 で終わる。
 
 ## プロジェクトの設定
 

@@ -1,0 +1,283 @@
+"""テストが共有する部品: hook とスクリプトを別のプロセスで実行し、判定を読む
+
+hook は実際の使われ方と同じく、入力の JSON を標準入力に渡して別のプロセスで実行し、
+終了コード・stdout・stderr で判定を確かめる (外から見た振る舞いのテスト)。
+
+テストから import _support で読む。unittest の discover は、-t で渡したディレクトリ (tests/) を sys.path に足すため。
+ファイル名が test で始まらないので、このファイル自体はテストとして集められない。
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Final, NamedTuple
+
+REPO_ROOT: Final = Path(__file__).resolve().parent.parent
+
+GH_FLOW_DIR: Final = REPO_ROOT / "plugins" / "gh-flow"
+GH_FLOW_HOOKS_DIR: Final = GH_FLOW_DIR / "hooks"
+# gh-flow の hook の入口。ツールに関係する検査をまとめて流す
+GH_FLOW_HOOK: Final = GH_FLOW_HOOKS_DIR / "check.py"
+READ_LABELS_SCRIPT: Final = GH_FLOW_DIR / "skills" / "sync-labels" / "scripts" / "read-labels.py"
+
+# gh-flow の検査のモジュール。run_check で、入口を通さずに 1 つだけ流す
+COMMIT_CHECK: Final = "_commit_message"
+ISSUE_CHECK: Final = "_issue"
+PR_CHECK: Final = "_pr"
+SESSION_URL_CHECK: Final = "_session_url"
+
+# 検査のモジュールを 1 つだけ、入口と同じ入出力 (read_payload で読み、emit で書く) で流すスクリプト。
+# 引数は、モジュールを置いたディレクトリ (hooks/) とモジュールの名前
+SINGLE_CHECK_SCRIPT: Final = """
+import importlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _github_rules import ALLOW, emit, read_payload
+
+check = importlib.import_module(sys.argv[2]).check
+payload = read_payload()
+if payload is None:
+    sys.exit(emit(ALLOW))
+sys.exit(emit(check(payload)))
+"""
+# python の、文字列をスクリプトとして実行するオプション
+PYTHON_COMMAND_OPTION: Final = "-c"
+
+AWS_GUARD_DIR: Final = REPO_ROOT / "plugins" / "aws-guard"
+AWS_GUARD_HOOKS_DIR: Final = AWS_GUARD_DIR / "hooks"
+AWS_GUARD_HOOK: Final = AWS_GUARD_HOOKS_DIR / "block-aws-changes.py"
+
+# プラグインの hook の設定
+HOOKS_JSON_PATH: Final = Path("hooks") / "hooks.json"
+
+VULNS_SCRIPT: Final = REPO_ROOT / "scripts" / "check-python-vulns.py"
+
+# プロジェクトのルートを hook に渡す環境変数
+PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
+# 親のプロセス (pre-commit) が git に渡す環境変数。テストの git や hook が、このリポジトリの index を触らないよう外す
+GIT_ENV_PREFIX: Final = "GIT_"
+
+# 1 回の実行を待つ上限 (秒)。hook が止まらなくなったとき、テスト全体を止めないため
+RUN_TIMEOUT_SECONDS: Final = 60
+
+# hook の終了コード: 0 は通す (gh-flow は止めるときも 0 で、判定は stdout の JSON)、2 は止める (aws-guard)
+EXIT_SUCCESS: Final = 0
+EXIT_FAILURE: Final = 1
+EXIT_DENY: Final = 2
+
+# 判定の種類。表の期待する結果に書く
+ALLOW: Final = "allow"
+DENY: Final = "deny"
+# 通すが、systemMessage で補足を見せる (gh-flow のコミットメッセージの subject が長いとき)
+WARN: Final = "warn"
+
+# hook の入力の tool_name
+BASH_TOOL: Final = "Bash"
+
+# aws-guard が止めるときの、stderr の文言に含まれる語
+AWS_GUARD_MARKER: Final = "aws-guard"
+
+# プロジェクトに置く、gh-flow のラベルの表と設定、aws-guard の設定
+LABELS_PATH: Final = Path(".claude/rules/github/labels.md")
+GH_FLOW_CONFIG_PATH: Final = Path(".claude/gh-flow.json")
+AWS_GUARD_CONFIG_PATH: Final = Path(".claude/aws-guard.json")
+
+# テストのラベルの表。スコープの候補は repo、claude、docs
+LABELS_TABLE: Final = """# ラベル
+
+| ラベル   | 色        | 対象スコープ                                  |
+| -------- | --------- | --------------------------------------------- |
+| `repo`   | `#0E8A16` | リポジトリ全体 (`docs/` 配下)                 |
+| `claude` | `#f49c51` | Claude Code の設定 (`CLAUDE.md`、`.claude/`) |
+| `docs`   | `#0075ca` | ドキュメント                                  |
+"""
+
+
+class Run(NamedTuple):
+    """別のプロセスで実行した結果"""
+
+    returncode: int
+    stdout: str
+    stderr: str
+    # 実行にかかった時間 (秒)。プロセスの起動を含む
+    elapsed: float
+
+
+def child_env(project: Path | None, overrides: Mapping[str, str] | None, removed: Sequence[str]) -> dict[str, str]:
+    """子のプロセスに渡す環境変数を作る
+
+    Claude Code の中や pre-commit から流しても結果が変わらないよう、
+    CLAUDE_PROJECT_DIR と GIT_ で始まるものは引き継がない。
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != PROJECT_DIR_ENV and not key.startswith(GIT_ENV_PREFIX) and key not in removed
+    }
+    if project is not None:
+        env[PROJECT_DIR_ENV] = str(project)
+    env.update(overrides or {})
+    return env
+
+
+def run_process(
+    argv: Sequence[str],
+    stdin: bytes = b"",
+    *,
+    project: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    removed_env: Sequence[str] = (),
+    cwd: Path | None = None,
+) -> Run:
+    """コマンドを別のプロセスで実行する
+
+    カレントディレクトリは、指定が無ければプロジェクトのルート (実際の hook と同じく、利用者のプロジェクト)。
+    """
+    start = time.perf_counter()
+    completed = subprocess.run(
+        list(argv),
+        input=stdin,
+        capture_output=True,
+        env=child_env(project, env, removed_env),
+        cwd=cwd or project,
+        timeout=RUN_TIMEOUT_SECONDS,
+        # 終了コードは呼び出し側で確かめる
+        check=False,
+    )
+    elapsed = time.perf_counter() - start
+    return Run(
+        returncode=completed.returncode,
+        # 出力は UTF-8 のはず。違えば例外になり、テストが落ちる
+        stdout=completed.stdout.decode("utf-8"),
+        stderr=completed.stderr.decode("utf-8"),
+        elapsed=elapsed,
+    )
+
+
+def run_script(
+    script: Path,
+    stdin: bytes = b"",
+    *,
+    project: Path | None = None,
+    args: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
+    removed_env: Sequence[str] = (),
+    cwd: Path | None = None,
+) -> Run:
+    """スクリプトを、テストを流している Python (CI と同じ MIN_PYTHON) の別のプロセスで実行する"""
+    argv = [sys.executable, str(script), *args]
+    return run_process(argv, stdin, project=project, env=env, removed_env=removed_env, cwd=cwd)
+
+
+def encode_payload(payload: object) -> bytes:
+    """hook の入力を、Claude Code と同じく UTF-8 の JSON にする"""
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def run_hook(
+    script: Path,
+    payload: object,
+    *,
+    project: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    removed_env: Sequence[str] = (),
+    cwd: Path | None = None,
+) -> Run:
+    """hook に入力の JSON を標準入力で渡して実行する"""
+    return run_script(script, encode_payload(payload), project=project, env=env, removed_env=removed_env, cwd=cwd)
+
+
+def run_check(
+    module: str,
+    payload: object,
+    *,
+    project: Path | None = None,
+    cwd: Path | None = None,
+) -> Run:
+    """gh-flow の検査のモジュールを 1 つだけ、入口 (check.py) と同じ入出力で、別のプロセスで流す
+
+    入口は、ツールに関係する検査をすべて流して判定をつなぐ。検査ごとの規約を確かめるテストは、こちらで 1 つだけ流す。
+    """
+    argv = [sys.executable, PYTHON_COMMAND_OPTION, SINGLE_CHECK_SCRIPT, str(GH_FLOW_HOOKS_DIR), module]
+    return run_process(argv, encode_payload(payload), project=project, cwd=cwd)
+
+
+def tool_payload(tool: str, tool_input: object) -> dict[str, object]:
+    """PreToolUse の hook の入力を作る"""
+    return {"tool_name": tool, "tool_input": tool_input}
+
+
+def bash_payload(command: str) -> dict[str, object]:
+    """Bash のツールの入力を作る"""
+    return tool_payload(BASH_TOOL, {"command": command})
+
+
+def gh_flow_output(run: Run) -> dict[str, object]:
+    """gh-flow の hook の出力の JSON を読む。終了コードが 0 でない・JSON でない・stderr があるときは失敗にする"""
+    if run.returncode != EXIT_SUCCESS or run.stderr:
+        raise AssertionError(f"hook が正常に終わっていません: {run.returncode} {run.stderr!r}")
+    output = json.loads(run.stdout)
+    if not isinstance(output, dict):
+        raise AssertionError(f"出力が JSON の辞書ではありません: {run.stdout!r}")
+    return output
+
+
+def deny_reason(output: Mapping[str, object]) -> str | None:
+    """gh-flow の出力から、止める理由を返す。止めていなければ None"""
+    specific = output.get("hookSpecificOutput")
+    if not isinstance(specific, dict) or specific.get("permissionDecision") != DENY:
+        return None
+    reason = specific.get("permissionDecisionReason")
+    return reason if isinstance(reason, str) else ""
+
+
+def gh_flow_decision(run: Run) -> str:
+    """gh-flow の hook の判定 (ALLOW、DENY、WARN) を返す"""
+    output = gh_flow_output(run)
+    if deny_reason(output) is not None:
+        return DENY
+    if "systemMessage" in output:
+        return WARN
+    if output:
+        raise AssertionError(f"想定外の出力です: {run.stdout!r}")
+    return ALLOW
+
+
+def aws_guard_decision(run: Run) -> str:
+    """aws-guard の hook の判定 (ALLOW、DENY) を返す。止めるのは終了コード 2 と stderr の文言"""
+    if run.returncode == EXIT_SUCCESS and not run.stdout and not run.stderr:
+        return ALLOW
+    if run.returncode == EXIT_DENY and AWS_GUARD_MARKER in run.stderr:
+        return DENY
+    raise AssertionError(f"想定外の結果です: {run.returncode} stdout={run.stdout!r} stderr={run.stderr!r}")
+
+
+class ProjectTestCase(unittest.TestCase):
+    """テストごとに、一時的なプロジェクトのルートを作るテスト"""
+
+    def make_project(self) -> Path:
+        """空のプロジェクトのルートを作る。テストが終わると消える"""
+        return Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def write_file(self, root: Path, path: Path, content: str | bytes) -> Path:
+        """プロジェクトにファイルを置く。親のディレクトリも作る"""
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            target.write_bytes(content)
+            return target
+        target.write_text(content, encoding="utf-8")
+        return target
+
+    def make_labeled_project(self) -> Path:
+        """gh-flow のラベルの表を置いたプロジェクトを作る"""
+        root = self.make_project()
+        self.write_file(root, LABELS_PATH, LABELS_TABLE)
+        return root

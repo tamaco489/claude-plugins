@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/block-aws-changes.py",
+            "command": "python3 -E -s \"${CLAUDE_PLUGIN_ROOT}/hooks/block-aws-changes.py\"",
             "timeout": 10,
             "statusMessage": "AWS を変更する操作かを検査中"
           }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/block-aws-changes.py",
+            "command": "python3 -E -s \"${CLAUDE_PLUGIN_ROOT}/hooks/block-aws-changes.py\"",
             "timeout": 10,
             "statusMessage": "AWS を変更する操作かを検査中"
           }
