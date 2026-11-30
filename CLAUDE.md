@@ -15,7 +15,7 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。使う
 | -------------------------------------- | --------------------------------------------------------------------- |
 | `.claude/rules/plugin/design.md`       | プラグインの作り方 (汎用に保つ、このリポジトリで有効にしない、構成)   |
 | `.claude/rules/plugin/testing.md`      | プラグインの動作確認 (`--plugin-dir`、`claude plugin validate`)       |
-| `.claude/rules/code/python.md`         | Python の書き方 (実行環境、hook の入出力、書き方、静的検査、動作確認) |
+| `.claude/rules/code/python.md`         | Python の書き方 (実行環境、hook の入出力、書き方、静的検査、テスト)   |
 | `.claude/rules/docs/readme.md`         | ドキュメントの置き場所と言語 (`docs/` の README は日英を揃える)       |
 | `.claude/rules/docs/markdown.md`       | Markdown の検査 (markdownlint-cli2、prettier)                         |
 | `.claude/rules/github/workflow.md`     | コミットメッセージ、ブランチ、PR                                      |
