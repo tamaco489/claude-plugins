@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
-"""PR が rules/pr-description.md の規約に沿うかを検査する PreToolUse フック
+"""PR が rules/pr-description.md の規約に沿うかの検査
 
 対象は GitHub MCP の create_pull_request と、Bash の gh pr create。
-規約違反なら permissionDecision: deny を返してやり直させる。
+hook の入口 (check.py) が、この 2 つのツールのときに呼ぶ。判定 (Verdict) を返すだけで、出力はしない。
+規約違反なら止める判定を返し、やり直させる。
 
 検査するのはブランチ名、タイトルの形式、base の向き、本文の見出しの 4 点。
 本文の中身の良し悪しは検査しない。
@@ -12,7 +12,6 @@
 """
 
 import re
-import sys
 from pathlib import Path
 from typing import Final
 
@@ -29,11 +28,9 @@ from _github_rules import (
     check_body,
     current_branch,
     deny,
-    emit,
     gh_args,
     gh_create_pattern,
     project_dir,
-    read_payload,
     release_branch_enabled,
     text_value,
 )
@@ -157,12 +154,3 @@ def check(payload: HookInput) -> Verdict:
     if tool == BASH_TOOL:
         return check_gh_pr_create(text_value(args, "command"), project_dir(payload))
     return ALLOW
-
-
-def main() -> int:
-    payload = read_payload()
-    return emit(ALLOW if payload is None else check(payload))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

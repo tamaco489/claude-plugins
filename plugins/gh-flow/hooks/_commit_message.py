@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
-"""git commit のメッセージが rules/ の規約に沿うかを検査する PreToolUse フック
+"""git commit のメッセージが rules/ の規約に沿うかの検査
 
-stdin に Claude Code のフック入力 JSON を受け取り、stdout に判定結果の JSON を返す。
-規約違反のときは permissionDecision: deny を返してコミットをやり直させる。
+hook の入口 (check.py) が、Bash のときに呼ぶ。判定 (Verdict) を返すだけで、出力はしない。
+規約違反のときは止める判定を返し、コミットをやり直させる。
 
 検査するのは subject (1 行目) の形式と、本文があることの 2 点。
 スコープはプロジェクトの .claude/rules/github/labels.md の表と照合する。
@@ -10,8 +9,6 @@ stdin に Claude Code のフック入力 JSON を受け取り、stdout に判定
 """
 
 import re
-import shlex
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -28,12 +25,11 @@ from _github_rules import (
     HookInput,
     Verdict,
     deny,
-    emit,
     find_heredocs,
     in_heredoc_body,
     project_dir,
     read_labels,
-    read_payload,
+    split_shell_words,
     text_value,
 )
 
@@ -87,7 +83,7 @@ COMMIT_PUNCTUATION: Final = ";&|\n"
 COMMIT_WHITESPACE: Final = " \t\r"
 # 区切りの記号のうち、commit の引数の語を、ほかのコマンドから切り離すもの
 COMMAND_SEPARATORS: Final = frozenset({";", "&&", "||", "|", NEWLINE})
-# shlex で語に分けるとき、コメントの始まりとして扱う文字。メッセージの先頭の `#1` を読み捨てないよう、無しにする
+# 語に分けるとき、コメントの始まりとして扱う文字。メッセージの先頭の `#1` を読み捨てないよう、無しにする
 NO_COMMENTERS: Final = ""
 
 # オプションの始まりと、オプションの終わり (`git commit -- path`)
@@ -173,12 +169,10 @@ def commit_args(command: str, commit_pos: int) -> list[str] | None:
     クォートを閉じていないなど、語に分けられない場合は None を返す。
     """
     text = strip_heredocs(command[commit_pos:]).replace(LINE_CONTINUATION, " ")
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=COMMIT_PUNCTUATION)
-    lexer.whitespace_split = True
-    lexer.whitespace = COMMIT_WHITESPACE
-    lexer.commenters = NO_COMMENTERS
     try:
-        tokens = list(lexer)
+        tokens = split_shell_words(
+            text, punctuation_chars=COMMIT_PUNCTUATION, whitespace=COMMIT_WHITESPACE, commenters=NO_COMMENTERS
+        )
     except ValueError:
         return None
 
@@ -340,12 +334,3 @@ def check(payload: HookInput) -> Verdict:
     if message is None:
         return ALLOW
     return check_message(message, project_dir(payload))
-
-
-def main() -> int:
-    payload = read_payload()
-    return emit(ALLOW if payload is None else check(payload))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

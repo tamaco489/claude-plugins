@@ -1,15 +1,14 @@
-#!/usr/bin/env python3
-"""Issue が rules/issue.md の規約に沿うかを検査する PreToolUse フック
+"""Issue が rules/issue.md の規約に沿うかの検査
 
 対象は GitHub MCP の issue_write (method: create) と、Bash の gh issue create。
-規約違反なら permissionDecision: deny を返してやり直させる。
+hook の入口 (check.py) が、この 2 つのツールのときに呼ぶ。判定 (Verdict) を返すだけで、出力はしない。
+規約違反なら止める判定を返し、やり直させる。
 
 検査するのはタイトルの形式と、本文にテンプレートの見出しがあることの 2 点。
 本文の中身の良し悪しは検査しない。
 """
 
 import re
-import sys
 from typing import Final
 
 from _github_rules import (
@@ -23,10 +22,8 @@ from _github_rules import (
     Verdict,
     check_body,
     deny,
-    emit,
     gh_args,
     gh_create_pattern,
-    read_payload,
     text_value,
 )
 
@@ -109,12 +106,3 @@ def check(payload: HookInput) -> Verdict:
     if tool == BASH_TOOL:
         return check_gh_issue_create(text_value(args, "command"))
     return ALLOW
-
-
-def main() -> int:
-    payload = read_payload()
-    return emit(ALLOW if payload is None else check(payload))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -2,8 +2,8 @@
 
 このファイル自体はフックではない。プラグインの rules/ の規約をコードに写したもの。
 
-検査の関数は判定 (Verdict) を返し、出力と終了は各 hook の main() が emit() で 1 回だけ行う。
-複数の検査を 1 つのプロセスで順に呼んでも、途中で終了しないようにするため。
+検査の関数は判定 (Verdict) を返し、出力と終了は hook の入口 (check.py) の main() が emit() で 1 回だけ行う。
+入口は、ツールに関係する複数の検査を 1 つのプロセスで順に呼び、判定を merge_verdicts でまとめる。
 """
 
 import bisect
@@ -11,9 +11,8 @@ import io
 import json
 import os
 import re
-import shlex
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from itertools import zip_longest
 from pathlib import Path
 from typing import Final, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard
@@ -54,6 +53,9 @@ EXIT_SUCCESS: Final = 0
 PERMISSION_DENY: Final = "deny"
 HOOK_EVENT_NAME: Final = "PreToolUse"
 
+# 複数の検査の判定をまとめるとき、止める理由と補足をつなぐ区切り (検査ごとに段落を分ける)
+VERDICT_SEPARATOR: Final = "\n\n"
+
 # 本文に残っていてはいけない、テンプレートのコメントの始まり
 TEMPLATE_COMMENT_START: Final = "<!--"
 
@@ -80,12 +82,12 @@ class HookInput(TypedDict):
 class Verdict(NamedTuple):
     """検査の判定。止める理由も補足も無ければ通す
 
-    複数の検査を順に呼ぶときは、deny_reason のあるものを集めて 1 つの判定にまとめられる。
+    1 つの検査は、どちらか一方だけを持つ。複数の検査の判定を merge_verdicts でまとめると、両方を持つことがある。
     """
 
     # 止める理由。Claude が読んで直せるよう、規約の案内まで含める。None なら止めない
     deny_reason: str | None = None
-    # 通すときに見せる補足 (systemMessage)。止めるときは使わない
+    # 利用者に見せる補足 (systemMessage)。止めるかどうかには関わらない
     system_message: str | None = None
 
 
@@ -97,19 +99,40 @@ def deny(reason: str, rules: str) -> Verdict:
     return Verdict(deny_reason=f"{reason}\n\n{rules}")
 
 
+def merge_verdicts(verdicts: Iterable[Verdict]) -> Verdict:
+    """複数の検査の判定を 1 つにまとめる。止める理由と補足は、それぞれ渡した順につなぐ
+
+    別々の hook のプロセスで検査していたときに、Claude Code がそれぞれの判定を受け取っていたのと同じく、
+    どれか 1 つでも止めれば止め、すべての理由と補足を残す。
+    """
+    reasons: list[str] = []
+    messages: list[str] = []
+    for verdict in verdicts:
+        if verdict.deny_reason is not None:
+            reasons.append(verdict.deny_reason)
+        if verdict.system_message is not None:
+            messages.append(verdict.system_message)
+    return Verdict(
+        deny_reason=VERDICT_SEPARATOR.join(reasons) if reasons else None,
+        system_message=VERDICT_SEPARATOR.join(messages) if messages else None,
+    )
+
+
 def hook_output(verdict: Verdict) -> dict[str, object]:
-    """判定を、Claude Code が読む出力の JSON の形にする。通すだけなら空の辞書"""
+    """判定を、Claude Code が読む出力の JSON の形にする。通すだけなら空の辞書
+
+    systemMessage は、どのフックの出力にも書ける共通のキーなので、止めるときも補足があれば一緒に書く。
+    """
+    output: dict[str, object] = {}
     if verdict.deny_reason is not None:
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": HOOK_EVENT_NAME,
-                "permissionDecision": PERMISSION_DENY,
-                "permissionDecisionReason": verdict.deny_reason,
-            }
+        output["hookSpecificOutput"] = {
+            "hookEventName": HOOK_EVENT_NAME,
+            "permissionDecision": PERMISSION_DENY,
+            "permissionDecisionReason": verdict.deny_reason,
         }
     if verdict.system_message is not None:
-        return {"systemMessage": verdict.system_message}
-    return {}
+        output["systemMessage"] = verdict.system_message
+    return output
 
 
 def emit(verdict: Verdict) -> int:
@@ -221,6 +244,152 @@ def read_payload() -> HookInput | None:
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return payload if is_hook_input(payload) else None
+
+
+# split_shell_words で字句に分けるときの状態 (shlex.shlex の read_token の状態と同じ)。このほか、
+# クォートの中ではそのクォートの文字、バックスラッシュの直後はバックスラッシュを状態にする
+LEX_SPACE: Final = " "
+LEX_WORD: Final = "a"
+LEX_PUNCTUATION: Final = "c"
+LEX_BACKSLASH: Final = "\\"
+LEX_QUOTES: Final = frozenset({"'", '"'})
+# バックスラッシュが次の文字を外すクォート。シングルクォートの中のバックスラッシュは、ただの文字
+LEX_ESCAPED_QUOTES: Final = frozenset({'"'})
+# shlex.split と同じ、字句の間の空白 (shlex.shlex の既定)
+SHELL_WHITESPACE: Final = " \t\r\n"
+
+
+def skip_line(text: str, pos: int) -> int:
+    """pos から行の終わりまで (改行を含む) を読み飛ばし、次の行の先頭の位置を返す。改行が無ければ文字列の長さ"""
+    end = text.find(NEWLINE, pos)
+    return len(text) if end < 0 else end + len(NEWLINE)
+
+
+def split_shell_words(
+    text: str,
+    *,
+    punctuation_chars: str = "",
+    whitespace: str = SHELL_WHITESPACE,
+    commenters: str = "",
+) -> list[str]:
+    """クォートを考えて、シェルの字句に分ける
+
+    shlex.shlex(text, posix=True, punctuation_chars=punctuation_chars) に whitespace_split = True を付け、
+    whitespace と commenters を設定したものと、同じ字句を返し、同じ入力で ValueError を出す
+    (閉じていないクォート、最後の文字がバックスラッシュ)。既定の引数では shlex.split(text) と同じになる。
+    shlex は字句を 1 文字ずつ文字列につなぐため、長い字句 (クォートの中の長い本文など) で、
+    時間が字句の長さの 2 乗に増える。ここでは文字をリストに集め、時間を入力の長さに比例させる。
+    punctuation_chars の文字の並びは、1 つの字句にする。
+    """
+    punctuation = frozenset(punctuation_chars)
+    spaces = frozenset(whitespace)
+    comments = frozenset(commenters)
+    words: list[str] = []
+    length = len(text)
+    pos = 0
+    # 状態。None は入力の終わり
+    state: str | None = LEX_SPACE
+    while state is not None:
+        # 1 つの字句を読む
+        chars: list[str] = []
+        # 字句がクォートを含むか ('' のような空の字句も 1 つの字句にする)
+        quoted = False
+        # バックスラッシュの直後の文字を読んだ後に戻る状態
+        escaped_state = LEX_SPACE
+        while True:
+            ch = text[pos] if pos < length else ""
+            pos += 1
+            if state == LEX_SPACE:
+                if not ch:
+                    state = None
+                    break
+                if ch in spaces:
+                    if chars or quoted:
+                        break
+                    continue
+                if ch in comments:
+                    pos = skip_line(text, pos)
+                    continue
+                if ch == LEX_BACKSLASH:
+                    escaped_state = LEX_WORD
+                    state = LEX_BACKSLASH
+                    continue
+                if ch in punctuation:
+                    chars = [ch]
+                    state = LEX_PUNCTUATION
+                    continue
+                if ch in LEX_QUOTES:
+                    state = ch
+                    continue
+                chars = [ch]
+                state = LEX_WORD
+                continue
+            if state in LEX_QUOTES:
+                quoted = True
+                if not ch:
+                    raise ValueError("No closing quotation")
+                if ch == state:
+                    state = LEX_WORD
+                    continue
+                if ch == LEX_BACKSLASH and state in LEX_ESCAPED_QUOTES:
+                    escaped_state = state
+                    state = LEX_BACKSLASH
+                    continue
+                chars.append(ch)
+                continue
+            if state == LEX_BACKSLASH:
+                if not ch:
+                    raise ValueError("No escaped character")
+                # クォートの中では、クォートとバックスラッシュだけを外す。ほかの文字の前のバックスラッシュは残す
+                if escaped_state in LEX_QUOTES and ch not in {LEX_BACKSLASH, escaped_state}:
+                    chars.append(LEX_BACKSLASH)
+                chars.append(ch)
+                state = escaped_state
+                continue
+            # ここからは語の中 (LEX_WORD) か、区切りの記号の並びの中 (LEX_PUNCTUATION)
+            if not ch:
+                state = None
+                break
+            if ch in spaces:
+                state = LEX_SPACE
+                if chars or quoted:
+                    break
+                continue
+            if ch in comments:
+                pos = skip_line(text, pos)
+                state = LEX_SPACE
+                if chars or quoted:
+                    break
+                continue
+            if state == LEX_PUNCTUATION:
+                if ch in punctuation:
+                    chars.append(ch)
+                    continue
+                # 区切りの記号でない文字は、次の字句の始まりとして読み直す
+                pos -= 1
+                state = LEX_SPACE
+                break
+            if ch in LEX_QUOTES:
+                state = ch
+                continue
+            if ch == LEX_BACKSLASH:
+                escaped_state = LEX_WORD
+                state = LEX_BACKSLASH
+                continue
+            if ch not in punctuation:
+                chars.append(ch)
+                continue
+            # 語の後ろの区切りの記号は、次の字句の始まりとして読み直す
+            pos -= 1
+            state = LEX_SPACE
+            if chars or quoted:
+                break
+        word = "".join(chars)
+        # shlex と同じく、クォートを含まない空の字句は入力の終わりとして扱う
+        if not word and not quoted:
+            break
+        words.append(word)
+    return words
 
 
 # コマンドの位置: 文字列の先頭か、シェルの区切り (; & | ( 改行) の直後。その後の空白は飛ばす
@@ -378,7 +547,7 @@ def gh_args(command: str, pattern: re.Pattern[str]) -> GhCreateArgs | None:
 
     # 同じコマンドに複数のヒアドキュメントがある場合に備え、gh より前は読まない
     try:
-        tokens = shlex.split(command[start:])
+        tokens = split_shell_words(command[start:])
     except ValueError:
         return None
 

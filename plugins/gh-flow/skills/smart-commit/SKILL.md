@@ -129,7 +129,7 @@ git branch -r --list 'origin/release/*'
 
 > [!NOTE]
 >
-> 規約に合わないメッセージは、このプラグインの PreToolUse フック (`check-commit-message.py`) が拒否する。
+> 規約に合わないメッセージは、このプラグインの PreToolUse フック (`hooks/check.py` が流す `_commit_message.py`) が拒否する。
 > 拒否されたら書き直して再実行する。
 
 ### Step 5: コミット実行

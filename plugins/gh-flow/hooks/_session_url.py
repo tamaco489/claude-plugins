@@ -1,16 +1,14 @@
-#!/usr/bin/env python3
-"""GitHub に書き込む操作とコミットに Claude のセッション URL が含まれていないかを検査する PreToolUse フック
+"""GitHub に書き込む操作とコミットに Claude のセッション URL が含まれていないかの検査
 
-対象は Bash の git commit / gh pr / gh issue / gh api と、GitHub に書き込む MCP のツール。
+対象は Bash の git commit / gh pr / gh issue / gh api と、GitHub に書き込む MCP のツール (is_github_write_tool)。
+hook の入口 (check.py) が、これらのツールのときに呼ぶ。判定 (Verdict) を返すだけで、出力はしない。
 コマンド本体 (ヒアドキュメントを含む) に加え、--body-file / -F / --file= / -F body=@ で渡したファイルの中身も見る。
 コマンド置換・リダイレクト・パイプで渡した本文や、cd した先の相対パスは追わない。
-含まれていれば permissionDecision: deny を返してやり直させる。
+含まれていれば止める判定を返し、やり直させる。
 """
 
 import json
 import re
-import shlex
-import sys
 from itertools import zip_longest
 from pathlib import Path
 from typing import Final
@@ -21,8 +19,7 @@ from _github_rules import (
     GIT_OPTIONS,
     HookInput,
     Verdict,
-    emit,
-    read_payload,
+    split_shell_words,
     text_value,
 )
 
@@ -70,7 +67,7 @@ OTHER_GITHUB_TOOLS: Final = frozenset(
 def referenced_files(command: str) -> list[str]:
     """コマンドに渡されたファイルのパスを取り出す"""
     try:
-        tokens = shlex.split(command)
+        tokens = split_shell_words(command)
     except ValueError:
         return []
 
@@ -110,12 +107,17 @@ def file_contains(path: str, text: str) -> bool:
         return False
 
 
+def is_github_write_tool(tool: str) -> bool:
+    """GitHub に書き込む MCP のツール (引数の全体を検査するもの) かを返す"""
+    return tool.startswith(GITHUB_MCP_PREFIX) or tool in OTHER_GITHUB_TOOLS
+
+
 def check(payload: HookInput) -> Verdict:
     """GitHub に書き込む MCP のツールの引数と、Bash の git commit / gh のコマンドと渡したファイルを検査する"""
     tool = text_value(payload, "tool_name")
     tool_input = payload.get("tool_input", {})
 
-    if tool.startswith(GITHUB_MCP_PREFIX) or tool in OTHER_GITHUB_TOOLS:
+    if is_github_write_tool(tool):
         return FOUND if SESSION_URL in json.dumps(tool_input, ensure_ascii=False) else ALLOW
 
     command = text_value(tool_input, "command")
@@ -125,12 +127,3 @@ def check(payload: HookInput) -> Verdict:
     if SESSION_URL in command or any(file_contains(path, SESSION_URL) for path in referenced_files(command)):
         return FOUND
     return ALLOW
-
-
-def main() -> int:
-    payload = read_payload()
-    return emit(ALLOW if payload is None else check(payload))
-
-
-if __name__ == "__main__":
-    sys.exit(main())
