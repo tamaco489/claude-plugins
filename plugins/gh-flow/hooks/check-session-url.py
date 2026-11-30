@@ -12,6 +12,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 PATTERN = "claude.ai/code/session"
 
@@ -36,12 +37,12 @@ OTHER_GITHUB_TOOLS = (
 )
 
 
-def allow():
+def allow() -> NoReturn:
     print(json.dumps({}))
     sys.exit(0)
 
 
-def deny():
+def deny() -> NoReturn:
     print(
         json.dumps(
             {
@@ -51,7 +52,8 @@ def deny():
                     "permissionDecisionReason": (
                         "Claude のセッション URL (claude.ai/code/session_...) が含まれています。\n"
                         "コミットメッセージにも Issue・PR の本文とコメントにも書かないでください。\n"
-                        "PR 本文の末尾は 🤖 Generated with [Claude Code](https://claude.com/claude-code) の 1 行だけにします。"
+                        "PR 本文の末尾は 🤖 Generated with [Claude Code](https://claude.com/claude-code) "
+                        "の 1 行だけにします。"
                     ),
                 }
             },

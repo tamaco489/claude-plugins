@@ -13,14 +13,14 @@
 > [!IMPORTANT]
 > **このリポジトリで定義しているプラグインを、このリポジトリ自身では有効にしない。** `.claude/settings.json` の `enabledPlugins` で無効にしてある。`/plugin install` で入れたり、`true` に戻したりしない。
 
-- プラグインは、利用するプロジェクトの規約を前提にしている。このリポジトリの規約 (`git.md`) とは合わず、例えば gh-flow の hook は Issue 番号の無いコミットを拒否する
+- プラグインは、利用するプロジェクトの規約を前提にしている。このリポジトリの規約 (`github/workflow.md`) とは合わず、例えば gh-flow の hook は Issue 番号の無いコミットを拒否する
 - 開発中のプラグインが自分の編集を止めると、壊れたときに直せなくなる
-- 動作を試すときは、`--plugin-dir` で一時的に読み込む (`development.md`)
+- 動作を試すときは、`--plugin-dir` で一時的に読み込む (`plugin/testing.md`)
 
 ## 構成
 
 - プラグインは 1 つの関心に 1 つにし、`plugins/<名前>/` に置く
 - 追加したら、`.claude-plugin/marketplace.json` と、`docs/README.md`・`docs/README.ja.md` のプラグインの表に足す
 - **プラグイン同士でファイルを共有しない。** インストール時はプラグイン単位でキャッシュにコピーされ、`../` で外を参照できないため
-- hooks から直接実行するスクリプトは実行権限を付ける。コミットの前に `git ls-files -s plugins/<名前>/hooks` でモードが `100755` であることを確かめる
+- hooks とスキルのスクリプトを Python で書くときは `code/python.md` に従う
 - プラグインの README (`plugins/<名前>/README.md`) は日本語だけで書く

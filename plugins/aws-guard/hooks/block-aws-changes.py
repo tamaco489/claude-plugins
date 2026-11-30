@@ -2,7 +2,8 @@
 """AWS を変更する操作を、Claude が実行しないように止める PreToolUse フック
 
 止めるもの (Bash)
-    - terraform / tofu: apply / destroy / import / taint / untaint / force-unlock、state の rm / mv / push / replace-provider
+    - terraform / tofu: apply / destroy / import / taint / untaint / force-unlock
+    - terraform / tofu の state: rm / mv / push / replace-provider
     - cdk: deploy / destroy / bootstrap、sam: deploy / delete / sync
     - docker push
     - aws CLI のうち、読み取り (describe / list / get など) 以外の操作
@@ -105,8 +106,8 @@ def split_segments(command):
     except ValueError:
         tokens = text.split()
 
-    segments = []
-    current = []
+    segments: list[list[str]] = []
+    current: list[str] = []
     for tok in tokens:
         if tok and set(tok) <= SEPARATORS:
             segments.append(current)

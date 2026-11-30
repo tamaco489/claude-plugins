@@ -29,9 +29,7 @@ from _github_rules import (
     release_branch_enabled,
 )
 
-RULES = (
-    f"規約: {RULES_DIR / 'pr-description.md'}, {TEMPLATES_DIR / 'PULL_REQUEST_TEMPLATE'}/"
-)
+RULES = f"規約: {RULES_DIR / 'pr-description.md'}, {TEMPLATES_DIR / 'PULL_REQUEST_TEMPLATE'}/"
 
 RELEASE = re.compile(rf"^\[Release\] \[{SLUG}\] \S.*$")
 SUB = re.compile(rf"^\[sub\] \[{SLUG}\] \S.*$")
@@ -62,8 +60,7 @@ def check(title: str, body, head: str, base: str, release_branch: bool):
     if head.startswith("release/"):
         if not RELEASE.match(title):
             deny(
-                f"リリース PR のタイトルが規約に合っていません: {title!r}\n"
-                f"  形式: [Release] [識別子] <タイトル>",
+                f"リリース PR のタイトルが規約に合っていません: {title!r}\n  形式: [Release] [識別子] <タイトル>",
                 RULES,
             )
         if base and base != "main":
@@ -85,8 +82,7 @@ def check(title: str, body, head: str, base: str, release_branch: bool):
 
     if not SINGLE.match(title):
         deny(
-            f"PR のタイトルが規約に合っていません: {title!r}\n"
-            f"  形式: [issue-<番号>] [変更種別] <タイトル>",
+            f"PR のタイトルが規約に合っていません: {title!r}\n  形式: [issue-<番号>] [変更種別] <タイトル>",
             RULES,
         )
     check_body(body, HEADINGS_OTHER, RULES)

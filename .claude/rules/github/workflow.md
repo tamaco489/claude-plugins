@@ -8,7 +8,7 @@
 <本文>
 ```
 
-- type は gh-flow の [commit-types.md](../../plugins/gh-flow/rules/commit-types.md) に従う
+- type は gh-flow の [commit-types.md](../../../plugins/gh-flow/rules/commit-types.md) に従う
 - スコープはプラグイン名 (`gh-flow`、`aws-guard`) にする。リポジトリ全体に関わる変更 (`CLAUDE.md`、`.claude/`、`docs/`、`marketplace.json`) は `repo` にする
 - **Issue 番号は付けない。** このリポジトリは Issue を使わない
 - 本文は「何が問題だったか → どう変更したか」の順で書く

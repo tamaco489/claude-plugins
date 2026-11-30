@@ -9,9 +9,21 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。使う
 
 ## 規約
 
-| ファイル                       | 内容                                                                |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `.claude/rules/plugins.md`     | プラグインの作り方 (汎用に保つ、このリポジトリで有効にしない、構成) |
-| `.claude/rules/development.md` | 動作確認と検査 (`--plugin-dir`、`claude plugin validate`、lint)     |
-| `.claude/rules/docs.md`        | ドキュメントの置き場所と言語 (`docs/` の README は日英を揃える)     |
-| `.claude/rules/git.md`         | コミットメッセージ、ブランチ、PR                                    |
+規約は `.claude/rules/` に、責務ごとのサブディレクトリに分けて置く。新しい規約を足すときも、合うサブディレクトリに置き、この表に足す。
+
+| ファイル                           | 内容                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `.claude/rules/plugin/design.md`   | プラグインの作り方 (汎用に保つ、このリポジトリで有効にしない、構成)   |
+| `.claude/rules/plugin/testing.md`  | プラグインの動作確認 (`--plugin-dir`、`claude plugin validate`)       |
+| `.claude/rules/code/python.md`     | Python の書き方 (実行環境、hook の入出力、書き方、静的検査、動作確認) |
+| `.claude/rules/docs/readme.md`     | ドキュメントの置き場所と言語 (`docs/` の README は日英を揃える)       |
+| `.claude/rules/docs/markdown.md`   | Markdown の検査 (markdownlint-cli2、prettier)                         |
+| `.claude/rules/github/workflow.md` | コミットメッセージ、ブランチ、PR                                      |
+
+## エージェント
+
+決まった種類の作業は、メインのセッションで書かずに `.claude/agents/` のエージェントに任せる。
+
+| エージェント    | 任せる作業                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `python-author` | プラグインの Python (hooks のスクリプトと `hooks.json`、スキルの補助スクリプト) を書く・直す |
