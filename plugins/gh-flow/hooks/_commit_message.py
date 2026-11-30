@@ -312,7 +312,7 @@ def check_message(message: str, root: Path) -> Verdict:
 
     if len(subject) > MAX_SUBJECT_LEN:
         return Verdict(
-            system_message=f"subject が {len(subject)} 文字です ({MAX_SUBJECT_LEN} 文字以内が目安): {subject}"
+            system_message=f"subject が {len(subject)} 文字です ({MAX_SUBJECT_LEN} 文字以内が目安): {subject!r}"
         )
     return ALLOW
 

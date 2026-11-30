@@ -34,6 +34,13 @@ RELEASE_BRANCH_DEFAULT: Final = True
 PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
 CURRENT_DIR: Final = "."
 
+# 標準出力と標準エラーの文字コード。ロケールが UTF-8 でない環境でも日本語を書けるようにする
+OUTPUT_ENCODING: Final = "utf-8"
+# 文字コードにできない文字の扱い。ロケールが ASCII の Linux では、日本語のパス (引数、__file__) が
+# デコードできずに surrogate (U+DC80〜U+DCFF) の文字列になる (PEP 383)。surrogateescape は、それを
+# 元のバイト列に戻して書く。既定の strict では UnicodeEncodeError で落ち、hook の判定が Claude Code に届かない
+OUTPUT_ERRORS: Final = "surrogateescape"
+
 # rules/commit-types.md。正規表現と案内の文言に、この順で並べる
 TYPES: Final = ("feat", "fix", "docs", "refactor", "chore", "add", "remove", "test", "ci")
 
@@ -222,10 +229,13 @@ def read_labels(path: Path) -> list[Label]:
 
 
 def use_utf8_output() -> None:
-    """ロケールが UTF-8 でない環境でも日本語を書けるよう、標準出力と標準エラーを UTF-8 にする"""
+    """ロケールが UTF-8 でない環境でも日本語を書けるよう、標準出力と標準エラーを UTF-8 にする
+
+    ファイルシステムの文字コードでデコードできなかった日本語のパスは、元のバイト列 (UTF-8) のまま書く。
+    """
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding=OUTPUT_ENCODING, errors=OUTPUT_ERRORS)
 
 
 def is_hook_input(value: object) -> TypeGuard[HookInput]:
