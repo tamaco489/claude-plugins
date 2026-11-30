@@ -2,7 +2,8 @@
 # git commit の前に、CI (ci-python) と同じ検査を流す。中身は scripts/check-python.sh
 #
 # 有効にするには、clone したあとに 1 回だけ実行する: git config core.hooksPath .githooks
-# 検査に関係するファイルを commit に含まないときは、検査しない (CI の paths と揃える)
+# 検査に関係するファイルを commit に含まないときは、手元の待ち時間を減らすため検査しない。
+# CI は必須の検査なので、すべての PR で流す (.github/workflows/ci-python.yaml)
 
 set -euo pipefail
 

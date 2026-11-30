@@ -3,32 +3,12 @@ name: ci-python
 # プラグインの hooks とスキルのスクリプト (Python) を静的に検査する。
 # 検査の中身とツールの版は scripts/check-python.sh にあり、git の pre-commit (.githooks/) と共有している
 
+# main へのマージに必須の検査 (lint) にしているため、対象のファイルで絞らずに、すべての PR で走らせる。
+# 絞ると、対象外のファイルだけを変える PR で lint が報告されず、マージできなくなる
 on:
   pull_request:
-    paths:
-      - "**.py"
-      # ruff format は Markdown の中の Python のコード例も整形の対象にする
-      - "**.md"
-      - pyproject.toml
-      - scripts/check-python.sh
-      - .github/workflows/ci-python.yaml
-      # Renovate の設定の移行の PR でも、必須の検査を走らせる
-      - renovate.json
-      # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
-      - .github/workflows/python-vulns.yaml
   push:
     branches: [main]
-    paths:
-      - "**.py"
-      # ruff format は Markdown の中の Python のコード例も整形の対象にする
-      - "**.md"
-      - pyproject.toml
-      - scripts/check-python.sh
-      - .github/workflows/ci-python.yaml
-      # Renovate の設定の移行の PR でも、必須の検査を走らせる
-      - renovate.json
-      # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
-      - .github/workflows/python-vulns.yaml
 
 permissions:
   contents: read
