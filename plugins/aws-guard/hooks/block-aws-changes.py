@@ -60,6 +60,8 @@ AWS_ALLOW_EXACT = {"help", "wait", "tail", "ls"}
 AWS_ALLOW_BY_SERVICE = {"dynamodb": {"scan", "query"}}
 # 値を取らない aws のグローバルオプション
 AWS_BOOL_OPTIONS = {"--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request", "--no-cli-pager", "--version"}
+# aws <サービス> <操作> の、サービスと操作の 2 語。これより少なければ操作を呼んでいない (aws help など)
+AWS_MIN_SUBCOMMAND_WORDS = 2
 
 # boto3 (AWS MCP の run_script) で通す操作
 BOTO3_ALLOW_PREFIXES = ("Describe", "List", "Get", "Head", "BatchGet", "Lookup", "Search", "Filter")
@@ -404,7 +406,8 @@ def newlines_to_separators(command):
         elif ch in ("'", '"'):
             quote = ch
         elif ch == "\n":
-            ch = ";"
+            out.append(";")
+            continue
         out.append(ch)
     return "".join(out)
 
@@ -520,7 +523,7 @@ def check_aws(args):
         if "=" not in opt and opt not in AWS_BOOL_OPTIONS and i < len(args) and not args[i].startswith("-"):
             i += 1
     rest = args[i:]
-    if len(rest) < 2:
+    if len(rest) < AWS_MIN_SUBCOMMAND_WORDS:
         return None
     service, operation = rest[0], rest[1]
     if operation in AWS_ALLOW_EXACT or operation.startswith(AWS_ALLOW_PREFIXES):
