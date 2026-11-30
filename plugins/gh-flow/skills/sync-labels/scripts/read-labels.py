@@ -18,7 +18,7 @@ import sys
 # 表の読み取りを hooks と共有するため、プラグインの hooks/ から import する
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "hooks"))
 
-from _github_rules import LABELS_PATH, read_labels  # noqa: E402
+from _github_rules import LABELS_PATH, read_labels
 
 # GitHub のラベル説明の上限
 MAX_DESCRIPTION = 100

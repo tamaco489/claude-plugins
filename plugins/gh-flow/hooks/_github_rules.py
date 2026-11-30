@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -253,6 +254,11 @@ GH_VALUE_FLAGS = {"--title": "title", "--body": "body", "--base": "base", "--hea
 # 本文をファイルで渡すオプション。中身はここでは読めない
 GH_BODY_FILE_FLAG = "--body-file"
 
+# 今のブランチ名を調べるのに使う
+GIT_COMMAND = "git"
+# git の応答を待つ上限 (秒)。hook は Bash を実行するたびに動くので、長く待たせない
+GIT_TIMEOUT_SECONDS = 5
+
 
 def gh_args(command: str, subcommand: str) -> dict | None:
     """gh <subcommand> create の引数を取り出す。対象外なら None"""
@@ -285,12 +291,18 @@ def gh_args(command: str, subcommand: str) -> dict | None:
 
 
 def current_branch() -> str:
+    # PATH の検索をシェルや subprocess に任せず、見つけた絶対パスで呼ぶ
+    git = shutil.which(GIT_COMMAND)
+    if git is None:
+        return ""
     try:
         out = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            [git, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=GIT_TIMEOUT_SECONDS,
+            # 失敗は例外にせず、下の returncode で見る
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
