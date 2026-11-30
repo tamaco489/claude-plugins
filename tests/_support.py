@@ -21,14 +21,41 @@ from typing import Final, NamedTuple
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 
 GH_FLOW_DIR: Final = REPO_ROOT / "plugins" / "gh-flow"
-COMMIT_HOOK: Final = GH_FLOW_DIR / "hooks" / "check-commit-message.py"
-ISSUE_HOOK: Final = GH_FLOW_DIR / "hooks" / "check-issue.py"
-PR_HOOK: Final = GH_FLOW_DIR / "hooks" / "check-pr.py"
-SESSION_URL_HOOK: Final = GH_FLOW_DIR / "hooks" / "check-session-url.py"
-GH_FLOW_HOOKS: Final = (COMMIT_HOOK, ISSUE_HOOK, PR_HOOK, SESSION_URL_HOOK)
+GH_FLOW_HOOKS_DIR: Final = GH_FLOW_DIR / "hooks"
+# gh-flow の hook の入口。ツールに関係する検査をまとめて流す
+GH_FLOW_HOOK: Final = GH_FLOW_HOOKS_DIR / "check.py"
 READ_LABELS_SCRIPT: Final = GH_FLOW_DIR / "skills" / "sync-labels" / "scripts" / "read-labels.py"
 
-AWS_GUARD_HOOK: Final = REPO_ROOT / "plugins" / "aws-guard" / "hooks" / "block-aws-changes.py"
+# gh-flow の検査のモジュール。run_check で、入口を通さずに 1 つだけ流す
+COMMIT_CHECK: Final = "_commit_message"
+ISSUE_CHECK: Final = "_issue"
+PR_CHECK: Final = "_pr"
+SESSION_URL_CHECK: Final = "_session_url"
+
+# 検査のモジュールを 1 つだけ、入口と同じ入出力 (read_payload で読み、emit で書く) で流すスクリプト。
+# 引数は、モジュールを置いたディレクトリ (hooks/) とモジュールの名前
+SINGLE_CHECK_SCRIPT: Final = """
+import importlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _github_rules import ALLOW, emit, read_payload
+
+check = importlib.import_module(sys.argv[2]).check
+payload = read_payload()
+if payload is None:
+    sys.exit(emit(ALLOW))
+sys.exit(emit(check(payload)))
+"""
+# python の、文字列をスクリプトとして実行するオプション
+PYTHON_COMMAND_OPTION: Final = "-c"
+
+AWS_GUARD_DIR: Final = REPO_ROOT / "plugins" / "aws-guard"
+AWS_GUARD_HOOKS_DIR: Final = AWS_GUARD_DIR / "hooks"
+AWS_GUARD_HOOK: Final = AWS_GUARD_HOOKS_DIR / "block-aws-changes.py"
+
+# プラグインの hook の設定
+HOOKS_JSON_PATH: Final = Path("hooks") / "hooks.json"
 
 VULNS_SCRIPT: Final = REPO_ROOT / "scripts" / "check-python-vulns.py"
 
@@ -100,23 +127,22 @@ def child_env(project: Path | None, overrides: Mapping[str, str] | None, removed
     return env
 
 
-def run_script(
-    script: Path,
+def run_process(
+    argv: Sequence[str],
     stdin: bytes = b"",
     *,
     project: Path | None = None,
-    args: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
     removed_env: Sequence[str] = (),
     cwd: Path | None = None,
 ) -> Run:
-    """スクリプトを、テストを流している Python (CI と同じ MIN_PYTHON) の別のプロセスで実行する
+    """コマンドを別のプロセスで実行する
 
     カレントディレクトリは、指定が無ければプロジェクトのルート (実際の hook と同じく、利用者のプロジェクト)。
     """
     start = time.perf_counter()
     completed = subprocess.run(
-        [sys.executable, str(script), *args],
+        list(argv),
         input=stdin,
         capture_output=True,
         env=child_env(project, env, removed_env),
@@ -135,6 +161,21 @@ def run_script(
     )
 
 
+def run_script(
+    script: Path,
+    stdin: bytes = b"",
+    *,
+    project: Path | None = None,
+    args: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
+    removed_env: Sequence[str] = (),
+    cwd: Path | None = None,
+) -> Run:
+    """スクリプトを、テストを流している Python (CI と同じ MIN_PYTHON) の別のプロセスで実行する"""
+    argv = [sys.executable, str(script), *args]
+    return run_process(argv, stdin, project=project, env=env, removed_env=removed_env, cwd=cwd)
+
+
 def encode_payload(payload: object) -> bytes:
     """hook の入力を、Claude Code と同じく UTF-8 の JSON にする"""
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -151,6 +192,21 @@ def run_hook(
 ) -> Run:
     """hook に入力の JSON を標準入力で渡して実行する"""
     return run_script(script, encode_payload(payload), project=project, env=env, removed_env=removed_env, cwd=cwd)
+
+
+def run_check(
+    module: str,
+    payload: object,
+    *,
+    project: Path | None = None,
+    cwd: Path | None = None,
+) -> Run:
+    """gh-flow の検査のモジュールを 1 つだけ、入口 (check.py) と同じ入出力で、別のプロセスで流す
+
+    入口は、ツールに関係する検査をすべて流して判定をつなぐ。検査ごとの規約を確かめるテストは、こちらで 1 つだけ流す。
+    """
+    argv = [sys.executable, PYTHON_COMMAND_OPTION, SINGLE_CHECK_SCRIPT, str(GH_FLOW_HOOKS_DIR), module]
+    return run_process(argv, encode_payload(payload), project=project, cwd=cwd)
 
 
 def tool_payload(tool: str, tool_input: object) -> dict[str, object]:

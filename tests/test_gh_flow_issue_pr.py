@@ -1,4 +1,4 @@
-"""gh-flow の check-issue.py と check-pr.py のテスト
+"""gh-flow の Issue と PR の検査 (_issue.py、_pr.py) のテスト
 
 GitHub MCP のツール (issue_write、create_pull_request) と、Bash の gh issue create / gh pr create の両方で、
 タイトル・本文の見出し・ブランチ名・base を検査する。
@@ -16,13 +16,13 @@ from _support import (
     ALLOW,
     DENY,
     GH_FLOW_CONFIG_PATH,
-    ISSUE_HOOK,
-    PR_HOOK,
+    ISSUE_CHECK,
+    PR_CHECK,
     ProjectTestCase,
     bash_payload,
     child_env,
     gh_flow_decision,
-    run_hook,
+    run_check,
     tool_payload,
 )
 
@@ -183,7 +183,7 @@ class IssueTest(ProjectTestCase):
         self.project = self.make_project()
 
     def decision(self, payload: dict[str, object]) -> str:
-        return gh_flow_decision(run_hook(ISSUE_HOOK, payload, project=self.project))
+        return gh_flow_decision(run_check(ISSUE_CHECK, payload, project=self.project))
 
     def test_mcp(self) -> None:
         for args, expected in ISSUE_MCP_CASES:
@@ -209,7 +209,7 @@ class IssueTest(ProjectTestCase):
 
 class PullRequestTest(ProjectTestCase):
     def decision(self, project: Path, payload: dict[str, object], cwd: Path | None = None) -> str:
-        return gh_flow_decision(run_hook(PR_HOOK, payload, project=project, cwd=cwd))
+        return gh_flow_decision(run_check(PR_CHECK, payload, project=project, cwd=cwd))
 
     def test_mcp(self) -> None:
         project = self.make_project()

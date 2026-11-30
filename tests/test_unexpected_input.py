@@ -14,19 +14,15 @@ from _support import (
     ALLOW,
     AWS_GUARD_CONFIG_PATH,
     AWS_GUARD_HOOK,
-    COMMIT_HOOK,
     DENY,
     EXIT_DENY,
     EXIT_FAILURE,
     EXIT_SUCCESS,
     GH_FLOW_CONFIG_PATH,
-    GH_FLOW_HOOKS,
-    ISSUE_HOOK,
+    GH_FLOW_HOOK,
     LABELS_PATH,
     LABELS_TABLE,
-    PR_HOOK,
     READ_LABELS_SCRIPT,
-    SESSION_URL_HOOK,
     ProjectTestCase,
     aws_guard_decision,
     bash_payload,
@@ -96,15 +92,14 @@ class UnreadableInputTest(ProjectTestCase):
         self.project = self.make_labeled_project()
 
     def test_gh_flow(self) -> None:
-        for hook in GH_FLOW_HOOKS:
-            for stdin in UNREADABLE_STDIN:
-                with self.subTest(hook=hook.name, stdin=stdin):
-                    run = run_script(hook, stdin, project=self.project)
-                    self.assertEqual(gh_flow_decision(run), ALLOW)
-            for payload in ODD_PAYLOADS:
-                with self.subTest(hook=hook.name, payload=payload):
-                    run = run_hook(hook, payload, project=self.project)
-                    self.assertEqual(gh_flow_decision(run), ALLOW)
+        for stdin in UNREADABLE_STDIN:
+            with self.subTest(stdin=stdin):
+                run = run_script(GH_FLOW_HOOK, stdin, project=self.project)
+                self.assertEqual(gh_flow_decision(run), ALLOW)
+        for payload in ODD_PAYLOADS:
+            with self.subTest(payload=payload):
+                run = run_hook(GH_FLOW_HOOK, payload, project=self.project)
+                self.assertEqual(gh_flow_decision(run), ALLOW)
 
     def test_aws_guard(self) -> None:
         for stdin in UNREADABLE_STDIN:
@@ -132,7 +127,7 @@ class BrokenConfigTest(ProjectTestCase):
             with self.subTest(config=config):
                 project = self.make_project()
                 self.write_file(project, GH_FLOW_CONFIG_PATH, config)
-                self.assertEqual(gh_flow_decision(run_hook(PR_HOOK, payload, project=project)), ALLOW)
+                self.assertEqual(gh_flow_decision(run_hook(GH_FLOW_HOOK, payload, project=project)), ALLOW)
 
     def test_aws_guard(self) -> None:
         """壊れた設定では just のレシピを止めないが、設定に関係なく止めるものは止める"""
@@ -149,7 +144,7 @@ class BrokenConfigTest(ProjectTestCase):
         """ラベルの表が UTF-8 でなくても落ちず、読めないことを理由に止める"""
         project = self.make_project()
         self.write_file(project, LABELS_PATH, b"\xff\xfe| `repo` | `#ffffff` | x |")
-        output = gh_flow_output(run_hook(COMMIT_HOOK, bash_payload(JAPANESE_BAD_COMMIT), project=project))
+        output = gh_flow_output(run_hook(GH_FLOW_HOOK, bash_payload(JAPANESE_BAD_COMMIT), project=project))
         self.assertIn("読み取れませんでした", deny_reason(output) or "")
 
 
@@ -172,26 +167,25 @@ class AsciiLocaleTest(ProjectTestCase):
         return run.returncode, run.stdout, run.stderr
 
     def test_gh_flow(self) -> None:
-        cases: tuple[tuple[Path, object, str], ...] = (
-            (COMMIT_HOOK, bash_payload(JAPANESE_BAD_COMMIT), "スコープ '未定義'"),
-            (ISSUE_HOOK, bash_payload("gh issue create --title 日本語 --body 本文"), "タイトルが規約に合っていません"),
+        cases: tuple[tuple[object, str], ...] = (
+            (bash_payload(JAPANESE_BAD_COMMIT), "スコープ '未定義'"),
+            (bash_payload("gh issue create --title 日本語 --body 本文"), "タイトルが規約に合っていません"),
             (
-                PR_HOOK,
                 tool_payload("mcp__github__create_pull_request", {"title": "日本語", "head": "feature/issue-1/x"}),
                 "'日本語'",
             ),
-            (SESSION_URL_HOOK, bash_payload("gh pr comment 1 --body '見て claude.ai/code/session_x'"), "セッション"),
+            (bash_payload("gh pr comment 1 --body '見て claude.ai/code/session_x'"), "セッション"),
         )
-        for hook, payload, expected in cases:
-            with self.subTest(hook=hook.name):
-                returncode, stdout, stderr = self.run_ascii(hook, payload)
+        for payload, expected in cases:
+            with self.subTest(payload=payload):
+                returncode, stdout, stderr = self.run_ascii(GH_FLOW_HOOK, payload)
                 self.assertEqual((returncode, stderr), (EXIT_SUCCESS, ""))
                 output = json.loads(stdout)
                 self.assertIn(expected, deny_reason(output) or "")
 
     def test_gh_flow_allow(self) -> None:
         command = "git commit -m '#1 feat: 日本語の件名 (repo)' -m '本文を書く。'"
-        self.assertEqual(self.run_ascii(COMMIT_HOOK, bash_payload(command)), (EXIT_SUCCESS, "{}\n", ""))
+        self.assertEqual(self.run_ascii(GH_FLOW_HOOK, bash_payload(command)), (EXIT_SUCCESS, "{}\n", ""))
 
     def test_aws_guard(self) -> None:
         returncode, stdout, stderr = self.run_ascii(AWS_GUARD_HOOK, bash_payload("echo 日本語 && terraform apply"))

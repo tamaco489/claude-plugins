@@ -1,4 +1,4 @@
-"""gh-flow の check-session-url.py のテスト
+"""gh-flow のセッション URL の検査 (_session_url.py) のテスト
 
 git commit / gh pr / gh issue / gh api のコマンドと、GitHub に書き込む MCP のツールの入力に、
 Claude のセッション URL が含まれていれば止める。--body-file などで渡したファイルの中身も見る。
@@ -11,11 +11,11 @@ from typing import Final
 from _support import (
     ALLOW,
     DENY,
-    SESSION_URL_HOOK,
+    SESSION_URL_CHECK,
     ProjectTestCase,
     bash_payload,
     gh_flow_decision,
-    run_hook,
+    run_check,
     tool_payload,
 )
 
@@ -80,7 +80,7 @@ class SessionUrlTest(ProjectTestCase):
         self.write_file(self.project, Path(WITHOUT_URL), "本文\n")
 
     def decision(self, payload: dict[str, object]) -> str:
-        return gh_flow_decision(run_hook(SESSION_URL_HOOK, payload, project=self.project))
+        return gh_flow_decision(run_check(SESSION_URL_CHECK, payload, project=self.project))
 
     def test_bash(self) -> None:
         for command, expected in BASH_CASES:

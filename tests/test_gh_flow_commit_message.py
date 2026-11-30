@@ -1,4 +1,4 @@
-"""gh-flow の check-commit-message.py のテスト
+"""gh-flow のコミットメッセージの検査 (_commit_message.py) のテスト
 
 Bash の git commit のメッセージを、プロジェクトのラベルの表 (labels.md) のスコープと照合して検査する。
 止めるもの・通すもの・検査しないもの (メッセージを変えない commit、commit でないコマンド) を、表で確かめる。
@@ -9,7 +9,7 @@ from typing import Final
 
 from _support import (
     ALLOW,
-    COMMIT_HOOK,
+    COMMIT_CHECK,
     DENY,
     LABELS_PATH,
     WARN,
@@ -18,7 +18,7 @@ from _support import (
     deny_reason,
     gh_flow_decision,
     gh_flow_output,
-    run_hook,
+    run_check,
 )
 
 # 規約に合うメッセージ (subject と本文)
@@ -120,10 +120,10 @@ class CommitMessageTest(ProjectTestCase):
         self.project = self.make_labeled_project()
 
     def decision(self, command: str) -> str:
-        return gh_flow_decision(run_hook(COMMIT_HOOK, bash_payload(command), project=self.project))
+        return gh_flow_decision(run_check(COMMIT_CHECK, bash_payload(command), project=self.project))
 
     def reason(self, command: str) -> str:
-        reason = deny_reason(gh_flow_output(run_hook(COMMIT_HOOK, bash_payload(command), project=self.project)))
+        reason = deny_reason(gh_flow_output(run_check(COMMIT_CHECK, bash_payload(command), project=self.project)))
         if reason is None:
             self.fail(f"止まっていません: {command!r}")
         return reason
@@ -171,7 +171,7 @@ class CommitMessageTest(ProjectTestCase):
         """subject が長いときは通すが、systemMessage で知らせる"""
         subject = f"#12 feat: {'あ' * MAX_SUBJECT_LEN} (repo)"
         command = f"git commit -m '{subject}' -m '{GOOD_BODY}'"
-        run = run_hook(COMMIT_HOOK, bash_payload(command), project=self.project)
+        run = run_check(COMMIT_CHECK, bash_payload(command), project=self.project)
         self.assertEqual(gh_flow_decision(run), WARN)
         self.assertIn(f"{len(subject)} 文字", str(gh_flow_output(run)["systemMessage"]))
 
@@ -184,7 +184,7 @@ class CommitMessageWithoutLabelsTest(ProjectTestCase):
         if project_labels is not None:
             self.write_file(project, LABELS_PATH, project_labels)
         command = f"git commit {GOOD}"
-        reason = deny_reason(gh_flow_output(run_hook(COMMIT_HOOK, bash_payload(command), project=project)))
+        reason = deny_reason(gh_flow_output(run_check(COMMIT_CHECK, bash_payload(command), project=project)))
         if reason is None:
             self.fail("止まっていません")
         return reason

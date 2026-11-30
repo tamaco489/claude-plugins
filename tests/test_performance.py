@@ -10,10 +10,9 @@ from typing import Final
 
 from _support import (
     AWS_GUARD_HOOK,
-    COMMIT_HOOK,
     EXIT_FAILURE,
     EXIT_SUCCESS,
-    GH_FLOW_HOOKS,
+    GH_FLOW_HOOK,
     LABELS_PATH,
     READ_LABELS_SCRIPT,
     ProjectTestCase,
@@ -31,6 +30,11 @@ TIME_LIMIT_SECONDS: Final = 5.0
 # 繰り返しの回数。入力が数十〜数百 KB になるようにする
 REPEAT: Final = 20_000
 LONG_REPEAT: Final = 100_000
+# 1 つの長い字句の長さ。字句を 1 文字ずつ文字列につなぐと 2 乗で遅くなるもの (shlex) を見つけるため、
+# 入力を MB 単位にする (2 乗なら 2 MB で数十秒かかる)
+HUGE_REPEAT: Final = 1_000_000
+# gh-flow の、コマンドの引数の長い字句の長さ (2 乗なら 1 MB で十数秒かかる)
+GH_FLOW_REPEAT: Final = 500_000
 
 # Bash のコマンドとして渡す、遅くなりやすい入力
 SLOW_COMMANDS: Final = {
@@ -56,6 +60,18 @@ SLOW_COMMANDS: Final = {
     "nested substitutions": f"{'echo "$(' * REPEAT}terraform plan{')"' * REPEAT}",
     "backslashes": "\\" * LONG_REPEAT,
     "unclosed quote": f"echo '{'a' * LONG_REPEAT}",
+    # aws-guard: クォートの中の長い字句 (改行や \x が続く)。字句を 1 文字ずつ文字列につなぐと 2 乗
+    "newlines in single quotes": "echo '" + "\n" * HUGE_REPEAT + "'",
+    "newlines in double quotes": 'echo "' + "\n" * HUGE_REPEAT + '"',
+    "backslash-x in single quotes": "echo '" + "\\x" * HUGE_REPEAT + "'",
+    "backslash-x in double quotes": 'echo "' + "\\x" * HUGE_REPEAT + '"',
+    "backslash-x without quotes": "echo " + "\\x" * HUGE_REPEAT,
+    # gh-flow: 検査するコマンドの引数の長い字句 (コミットメッセージ、PR の本文、gh pr comment の本文)
+    "long commit message": "git commit -m '" + "\\x" * GH_FLOW_REPEAT + "'",
+    "long commit message with newlines": 'git commit -m "' + "\n" * GH_FLOW_REPEAT + '"',
+    "long gh pr create body": "gh pr create --title t --head feature/issue-1/x --body '" + "\\x" * GH_FLOW_REPEAT + "'",
+    "long gh issue create body": "gh issue create --title t --body '" + "\\x" * GH_FLOW_REPEAT + "'",
+    "long gh pr comment body": "gh pr comment 1 --body '" + "\\x" * GH_FLOW_REPEAT + "'",
     # 入れ子と前置きの連続
     "eval chain": "eval " * REPEAT + "terraform apply",
     "bash -c chain": "bash -c " * REPEAT,
@@ -84,14 +100,13 @@ class PerformanceTest(ProjectTestCase):
     def assert_fast(self, name: str, result: Run) -> None:
         self.assertLess(result.elapsed, TIME_LIMIT_SECONDS, f"{name}: {result.elapsed:.2f} 秒")
 
-    def test_gh_flow_hooks(self) -> None:
-        for hook in GH_FLOW_HOOKS:
-            for name, command in SLOW_COMMANDS.items():
-                with self.subTest(hook=hook.name, name=name):
-                    result = run_hook(hook, bash_payload(command), project=self.project)
-                    # 落ちていない (判定を読める) ことも確かめる
-                    gh_flow_decision(result)
-                    self.assert_fast(name, result)
+    def test_gh_flow(self) -> None:
+        for name, command in SLOW_COMMANDS.items():
+            with self.subTest(name=name):
+                result = run_hook(GH_FLOW_HOOK, bash_payload(command), project=self.project)
+                # 落ちていない (判定を読める) ことも確かめる
+                gh_flow_decision(result)
+                self.assert_fast(name, result)
 
     def test_aws_guard(self) -> None:
         for name, command in SLOW_COMMANDS.items():
@@ -104,8 +119,8 @@ class PerformanceTest(ProjectTestCase):
         """空白だらけの行を含むラベルの表を、コミットの hook と read-labels.py が読む"""
         for name, line in SLOW_LABEL_LINES.items():
             labels = self.write_file(self.project, LABELS_PATH, f"| `repo` | `#ffffff` | x |\n{line}\n")
-            with self.subTest(hook=COMMIT_HOOK.name, name=name):
-                result = run_hook(COMMIT_HOOK, bash_payload(GOOD_COMMIT), project=self.project)
+            with self.subTest(hook=GH_FLOW_HOOK.name, name=name):
+                result = run_hook(GH_FLOW_HOOK, bash_payload(GOOD_COMMIT), project=self.project)
                 gh_flow_decision(result)
                 self.assert_fast(name, result)
             with self.subTest(script=READ_LABELS_SCRIPT.name, name=name):
