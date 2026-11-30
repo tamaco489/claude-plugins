@@ -19,3 +19,11 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。使う
 | `.claude/rules/docs/readme.md`     | ドキュメントの置き場所と言語 (`docs/` の README は日英を揃える)       |
 | `.claude/rules/docs/markdown.md`   | Markdown の検査 (markdownlint-cli2、prettier)                         |
 | `.claude/rules/github/workflow.md` | コミットメッセージ、ブランチ、PR                                      |
+
+## エージェント
+
+決まった種類の作業は、メインのセッションで書かずに `.claude/agents/` のエージェントに任せる。
+
+| エージェント    | 任せる作業                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `python-author` | プラグインの Python (hooks のスクリプトと `hooks.json`、スキルの補助スクリプト) を書く・直す |
