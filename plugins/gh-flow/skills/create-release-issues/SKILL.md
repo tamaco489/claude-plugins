@@ -136,7 +136,7 @@ Issue 化する対象を確定する。ユーザーが指定しない場合は�
 ### Step 6: メイン Issue 作成
 
 ```text
-issue_write(method: "create", owner, repo, title, body)
+issue_write(method: "create", owner, repo, title, body, assignees: ["<作成者>"])
 ```
 
 作成された Issue 番号を控える。**この時点ではラベルを付けない。** 影響範囲はサブ Issue が揃って初めて確定するため、Step 8 で付ける。
@@ -152,7 +152,7 @@ issue_write(method: "update", owner, repo, issue_number, body: <番号を埋め�
 Step 4 で決めた順に 1 件ずつ作成する。`parent_issue_number` にメイン Issue の番号を渡し、作成と紐付けを同時に行う。
 
 ```text
-issue_write(method: "create", owner, repo, title, body, labels: ["<ラベル>"], parent_issue_number: <メイン Issue の番号>)
+issue_write(method: "create", owner, repo, title, body, labels: ["<ラベル>"], assignees: ["<作成者>"], parent_issue_number: <メイン Issue の番号>)
 ```
 
 `labels` には、そのサブ Issue で触る領域すべてを渡す (`[sub] [feat] buf の初期化` なら `proto` `backend` `frontend`)。

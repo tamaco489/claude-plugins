@@ -173,7 +173,7 @@ push 完了後、GitHub MCP (`list_pull_requests`) で現在のブランチの P
 - base は Step 2 で決めたブランチにする
 - タイトルは `${CLAUDE_PLUGIN_ROOT}/rules/pr-description.md` の 3 形式から、ブランチに対応するものを選ぶ
 - 本文は Step 2 で決めたテンプレートを読み、その見出し構成のまま埋める。埋められない項目とコメント (`<!-- -->`) は削除する
-- `create_pull_request` はラベルを受け取らないため、作成後に `gh pr edit <番号> --add-label "<ラベル>,<ラベル>"` で付ける。
+- `create_pull_request` はラベルとアサイニーを受け取らないため、作成後に `gh pr edit <番号> --add-label "<ラベル>,<ラベル>" --add-assignee "@me"` で付ける。
   **Step 1 で把握した変更ファイルのパスから領域を割り出す。** 対応する Issue のラベルより、実際に変更した範囲を優先する
 - **GitHub 上に無いラベルを渡すとエラーになる。** その場合は `/gh-flow:sync-labels` スキルで同期してからやり直す
 - PR の URL と付けたラベルをユーザーに報告する
