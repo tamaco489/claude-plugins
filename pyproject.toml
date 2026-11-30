@@ -6,9 +6,63 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+# T20 (print の禁止) は入れない。hook は判定の JSON を stdout に print する
+# ANN (型注釈) は入れない。型注釈は mypy で見る
+select = [
+    "E",       # pycodestyle (エラー)
+    "F",       # Pyflakes
+    "W",       # pycodestyle (警告)
+    "I",       # isort (import の順番)
+    "B",       # flake8-bugbear (バグになりやすい書き方)
+    "UP",      # pyupgrade (target-version で使える新しい書き方)
+    "S",       # flake8-bandit (セキュリティ)
+    "PLW",     # Pylint の警告
+    "PLR2004", # 比較に使う、名前の無い数値・文字列 (マジックナンバー)
+    "RUF",     # Ruff 独自のルール
+    "FURB",    # refurb (標準ライブラリのより良い使い方)
+    "SIM",     # flake8-simplify (簡単にできる書き方)
+    "C4",      # flake8-comprehensions (内包表記)
+    "PERF",    # Perflint (遅くなる書き方)
+    "PIE",     # flake8-pie (不要な書き方)
+    "PTH",     # flake8-use-pathlib (os.path ではなく pathlib)
+    "BLE",     # flake8-blind-except (except Exception で何でも捕まえる)
+]
+# 誤検知だと確かめたものだけを入れる
+ignore = [
+    # subprocess を shell を使わずに呼ぶだけで出る。引数はリストで渡していて、シェルの解釈は入らない
+    # 公式のドキュメントにも「Prone to false positives」とある
+    "S603",
+    # 変数名 (token、password など) だけで判定する。コマンドの字句を token という名前で扱うだけで出る
+    "S105",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# urlopen に変数の URL を渡すだけで出る。このスクリプトが開く URL は、すべて https:// で始まる定数から作る
+"scripts/check-python-vulns.py" = ["S310"]
 
 [tool.mypy]
 python_version = "3.12"
 files = ["plugins", "scripts"]
+# 型注釈を強制する設定 (disallow_untyped_defs など) は、型注釈を足してから入れる
+# 型注釈の無い関数の中も検査する
 check_untyped_defs = true
+# 実行されることの無いコードを指摘する
+warn_unreachable = true
+# 型が重ならず、常に等しくない比較 (== や in) を指摘する
+strict_equality = true
+# strict で有効になる、追加の検査 (TypedDict の扱いなど)
+extra_checks = true
+# 要らない cast を指摘する
+warn_redundant_casts = true
+# 要らない # type: ignore を指摘する
+warn_unused_ignores = true
+# 既定では無効のエラーコードを有効にする
+enable_error_code = [
+    "possibly-undefined",  # 代入されていないかもしれない変数を使う
+    "redundant-expr",      # 常に真または偽になる式 (and / or / 内包表記の if)
+    "truthy-bool",         # __bool__ を持たず、常に真になる値を真偽値として使う
+    "truthy-iterable",     # 空でも真になりうる Iterable を真偽値として使う
+    "ignore-without-code", # エラーコードを書いていない # type: ignore
+    "deprecated",          # 非推奨 (@deprecated) のものを使う
+    "exhaustive-match",    # すべての場合を扱っていない match 文
+]
