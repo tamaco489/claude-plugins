@@ -22,6 +22,7 @@
     - bash -c / sh -c に渡した文字列は、中身も同じように調べる
 """
 
+import io
 import json
 import os
 import re
@@ -59,15 +60,32 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.
 
 def load_config(payload):
     """プロジェクトの設定を読む。無い、または読めない場合は空の設定を返す"""
-    root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or ".")
+    cwd = payload.get("cwd")
+    root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or (cwd if isinstance(cwd, str) else "") or ".")
     try:
-        config = json.loads((root / CONFIG_PATH).read_text())
-    except (OSError, json.JSONDecodeError):
+        config = json.loads((root / CONFIG_PATH).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {"just": set(), "scripts": set()}
+    # 辞書でない設定は、無い場合と同じに扱う
+    if not isinstance(config, dict):
         return {"just": set(), "scripts": set()}
     return {
-        "just": set(config.get("deny_just_recipes", [])),
-        "scripts": set(config.get("deny_scripts", [])),
+        "just": string_set(config.get("deny_just_recipes", [])),
+        "scripts": string_set(config.get("deny_scripts", [])),
     }
+
+
+def string_set(value):
+    """設定の一覧を集合にする
+
+    止めるものが減らないよう、壊れた設定からも使える文字列は残す。
+    文字列 1 つはその 1 つの一覧とし、リストは文字列の要素だけを使う。それ以外は空にする。
+    """
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, list):
+        return {item for item in value if isinstance(item, str)}
+    return set()
 
 
 def strip_heredocs(command):
@@ -236,17 +254,28 @@ def check_boto3(code):
 
 
 def main():
+    # ロケールが UTF-8 でない環境でも日本語を読み書きできるよう、入出力を UTF-8 にする
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     try:
-        payload = json.load(sys.stdin)
-    except json.JSONDecodeError:
+        payload = json.loads(sys.stdin.buffer.read())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return 0
+    # 想定外の形の入力は検査できないので通す
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}), dict):
         return 0
     tool = payload.get("tool_name", "")
+    if not isinstance(tool, str):
+        tool = ""
     tool_input = payload.get("tool_input", {})
+    command = tool_input.get("command", "")
+    code = tool_input.get("code", "")
 
     if tool == "Bash":
-        found = check_command(tool_input.get("command", ""), load_config(payload))
+        found = check_command(command if isinstance(command, str) else "", load_config(payload))
     elif tool.endswith("run_script") and "aws" in tool.lower():
-        found = check_boto3(tool_input.get("code", ""))
+        found = check_boto3(code if isinstance(code, str) else "")
     else:
         return 0
 
