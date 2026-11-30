@@ -1,0 +1,28 @@
+# プラグインの動作確認
+
+## プラグインを試す
+
+ローカルのディレクトリを、そのセッションだけ読み込んで試す。セッション中にファイルを変更したら `/reload-plugins` で反映する。
+
+```sh
+claude --plugin-dir ~/src/github.com/tamaco489/claude-plugins/plugins/<名前>
+```
+
+- `/plugin install` では試さない (`plugin/design.md`)
+- hook は、Claude Code を起動しなくても、入力の JSON を標準入力に渡して直接実行すれば確かめられる (`code/python.md` の「動作確認」)
+
+## マニフェストの検査
+
+`plugin.json` と `marketplace.json` を変更したら検査する。
+
+```sh
+claude plugin validate .
+claude plugin validate plugins/<名前>
+```
+
+コードとドキュメントの検査は、それぞれの規約に従う。
+
+| 変更したもの | 規約               |
+| ------------ | ------------------ |
+| Python       | `code/python.md`   |
+| Markdown     | `docs/markdown.md` |
