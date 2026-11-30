@@ -17,10 +17,24 @@ from typing import NoReturn
 
 PATTERN = "claude.ai/code/session"
 
-# git の前置オプションは値を取るもの (-C dir など) を 2 語として読み飛ばす
+# git の前置オプションのうち、値を取るもの (-C dir など)。値と合わせて 2 語として読み飛ばす
+GIT_VALUE_OPTION = r"(?:-C|-c|--git-dir|--work-tree|--namespace)"
+
+# 前置オプションの値: "my dir" / 'my dir' / dir
+# - で始まる語は値にしない。`-C -C -C ...` が値と 1 語のオプションのどちらとしても読めると、
+# 読み方の組み合わせを試して、時間が語の数の指数で増えるため
+# クォートの外の区切り (; & | ( )) を含めない。シェルでも語の区切りになる。含めると `(git -a(git -a...` のような
+# 入力で、( ごとに後ろを読み直して、時間が入力の長さの 2 乗に増えるため
+GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'();&|-][^\s;&|()]*)"""
+
+# そのほかの前置オプション (1 語): -p / --no-pager / --git-dir=.git。区切りを含めない理由は上と同じ
+GIT_FLAG_OPTION = r"-[^\s;&|()]+"
+
+# コマンドの位置 (先頭か、; & | ( 改行 の直後) にある git commit / gh pr / gh issue / gh api
+# 区切りの後の空白に改行を含めない。改行が続く入力で、改行ごとに残りの改行を読み直さないようにするため
 TARGET = re.compile(
-    r"(?:^|[;&|(]|\n)\s*"
-    r"(?:git\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+\S+\s+|-\S+\s+)*commit\b"
+    r"(?:^|[;&|(]|\n)[^\S\n]*"
+    rf"(?:git\s+(?:{GIT_VALUE_OPTION}\s+{GIT_OPTION_VALUE}\s+|{GIT_FLAG_OPTION}\s+)*commit\b"
     r"|gh\s+(?:pr|issue|api)\b)"
 )
 

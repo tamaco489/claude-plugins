@@ -15,12 +15,14 @@ import shlex
 import sys
 
 from _github_rules import (
-    HEREDOC,
+    COMMAND_START,
     LABELS_PATH,
     RULES_DIR,
     TYPES,
     allow,
     deny,
+    find_heredocs,
+    in_heredoc_body,
     project_dir,
     read_labels,
     read_payload,
@@ -51,15 +53,27 @@ def rules_text(scopes: list[str]) -> str:
 # 値を取る git の前置オプション (`git -C <dir> commit`) は、値と合わせて 2 語で読み飛ばす
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
 
+# そのほかの前置オプション (1 語): -p / --no-pager / --git-dir=.git
+# クォートの外の区切り (; & | ( )) を含めない。シェルでも語の区切りになる。含めると `(git -a(git -a...` のような
+# 入力で、( ごとに後ろを読み直して、時間が入力の長さの 2 乗に増えるため
+GIT_FLAG_OPTION = r"-[^\s;&|()]+"
+
 # 前置オプションの値: "my dir" / 'my dir' / dir
 # 選択肢の先頭の文字が重ならないようにし、- で始まる語は値にしない (バックトラックが膨らまないように)
-GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'-]\S*)"""
+# クォートの外の区切りを含めない理由は、GIT_FLAG_OPTION と同じ
+GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'();&|-][^\s;&|()]*)"""
 
 # git commit / git -C dir commit / git -C "my dir" commit / git --git-dir=.git commit
 COMMIT_RE = re.compile(
-    r"(?:^|[;&|(]|\n)\s*git\s+"
-    rf"(?:(?:{'|'.join(GIT_VALUE_OPTIONS)})\s+{GIT_OPTION_VALUE}\s+|-\S+\s+)*commit\b"
+    rf"{COMMAND_START}(?P<git>git\s+"
+    rf"(?:(?:{'|'.join(GIT_VALUE_OPTIONS)})\s+{GIT_OPTION_VALUE}\s+|{GIT_FLAG_OPTION}\s+)*commit\b)"
 )
+
+# ヒアドキュメントを除いた跡に置く語。本文を -m の値などと取り違えないよう、中身の代わりに置く
+HEREDOC_PLACEHOLDER = "<<HEREDOC"
+
+# git は -m を複数受け取ると、空行をはさんだ段落として連結する
+MESSAGE_PARAGRAPH_SEPARATOR = "\n\n"
 
 # commit の引数の語を、ほかのコマンドから切り離す区切り
 COMMAND_SEPARATORS = {";", "&&", "||", "|", "\n"}
@@ -97,8 +111,23 @@ def strip_heredocs(command: str) -> str:
     """ヒアドキュメントの中身を除いたシェルの本体を返す
 
     本文に `git commit` を含む文書を書く場合など、データ部分を命令と誤認しないようにする。
+    <<'EOF' は HEREDOC_PLACEHOLDER に置き換え、本文と終わりの行を除く。開始の行の残り (`> f` など) は残す。
     """
-    return HEREDOC.sub("<<HEREDOC", command)
+    edits: list[tuple[int, int, str]] = []
+    for heredoc in find_heredocs(command):
+        edits.append((*heredoc.operator, HEREDOC_PLACEHOLDER))
+        # 終わりの行は、その後ろの改行まで除く
+        edits.append((heredoc.body[0], heredoc.end + 1, ""))
+
+    pieces: list[str] = []
+    pos = 0
+    # 同じ行に開始が 2 つあると、2 つ目の開始は 1 つ目の本文より前にあるため、位置の順に並べ直す
+    for start, end, text in sorted(edits):
+        pieces.append(command[pos:start])
+        pieces.append(text)
+        pos = end
+    pieces.append(command[pos:])
+    return "".join(pieces)
 
 
 def commit_position(command: str) -> int | None:
@@ -106,11 +135,11 @@ def commit_position(command: str) -> int | None:
 
     ヒアドキュメントの中身に現れるものは命令ではないため無視する。
     """
-    bodies = [match.span(2) for match in HEREDOC.finditer(command)]
+    heredocs = find_heredocs(command)
     for match in COMMIT_RE.finditer(command):
         # 一致は直前の区切り文字から始まるため、git 自体の位置で判定する
-        pos = match.start() + match.group(0).index("git")
-        if any(start <= pos < end for start, end in bodies):
+        pos = match.start("git")
+        if in_heredoc_body(pos, heredocs):
             continue
         return pos
     return None
@@ -200,14 +229,15 @@ def extract_message(command: str, commit_pos: int, args: list[str]) -> str | Non
     """git commit の -m / --message に渡された文字列を取り出す"""
     # heredoc 形式 (git commit -m "$(cat <<'EOF' ... EOF)")
     # 1 つのコマンドに複数のヒアドキュメントがある場合に備え、git commit より後のものを使う
-    for heredoc in HEREDOC.finditer(command):
-        if heredoc.start() > commit_pos:
-            return heredoc.group(2)
+    for heredoc in find_heredocs(command):
+        if heredoc.operator[0] > commit_pos:
+            body_start, body_end = heredoc.body
+            return command[body_start:body_end]
 
     # git は -m を複数受け取ると段落として連結するため、同じ形に組み立てる
     # ほかのコマンド (git tag -m など) の -m を拾わないよう、commit の引数だけを見る
     messages = [value for name, value in commit_options(args) if name in MESSAGE_OPTIONS and value is not None]
-    return "\n\n".join(messages) if messages else None
+    return MESSAGE_PARAGRAPH_SEPARATOR.join(messages) if messages else None
 
 
 def main():
