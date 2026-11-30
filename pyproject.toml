@@ -10,5 +10,5 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["plugins"]
+files = ["plugins", "scripts"]
 check_untyped_defs = true
