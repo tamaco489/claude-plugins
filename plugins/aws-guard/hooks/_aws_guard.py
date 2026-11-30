@@ -27,6 +27,16 @@ CONFIG_SCRIPTS_KEY: Final = "deny_scripts"
 PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
 CURRENT_DIR: Final = "."
 
+# 標準出力と標準エラーの文字コード。ロケールが UTF-8 でない環境でも日本語を書けるようにする
+OUTPUT_ENCODING: Final = "utf-8"
+# 文字コードにできない文字の扱い。止める文言には、入力の JSON から来た利用者のコマンドの語が入り、
+# そこに単独の surrogate (\ud800 など) があると、既定の strict では UnicodeEncodeError で落ちて、
+# 止めるはずの操作が通る。
+# gh-flow は日本語のパスを元のバイト列に戻す surrogateescape を使うが、こちらの文言にはファイルシステムから来た
+# 文字列 (パス、引数) が入らず、surrogateescape では U+DC80〜U+DCFF の外の surrogate で落ちるため、
+# どの surrogate も \udcff のような文字にして書く backslashreplace にする
+OUTPUT_ERRORS: Final = "backslashreplace"
+
 # 入力の tool_name: Bash のコマンドを実行するツールと、AWS MCP の Python を実行するツール (mcp__<サーバ>__run_script)
 BASH_TOOL: Final = "Bash"
 RUN_SCRIPT_TOOL_SUFFIX: Final = "run_script"
@@ -259,7 +269,7 @@ def read_payload() -> HookInput | None:
     """
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding=OUTPUT_ENCODING, errors=OUTPUT_ERRORS)
     try:
         payload = json.loads(sys.stdin.buffer.read())
     except (json.JSONDecodeError, UnicodeDecodeError):
