@@ -1,0 +1,69 @@
+name: python-vulns
+
+# CI で使う Python (scripts/check-python.sh の MIN_PYTHON) に既知の脆弱性があるかを、週に 1 回調べる。
+# 調べるのは scripts/check-python-vulns.py。結果に応じて Issue を作る・更新する・閉じる (ラベル python-vulns で探す)
+
+on:
+  schedule:
+    # 毎週月曜 00:00 UTC (日本時間 09:00)
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  ISSUE_LABEL: python-vulns
+  ISSUE_TITLE: CI の Python に既知の脆弱性がある
+  ISSUE_ASSIGNEE: tamaco489
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: check
+        id: check
+        env:
+          # python/cpython のタグを引く API の、回数の上限を上げるため
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/check-python-vulns.py > "${RUNNER_TEMP}/report.md"
+          cat "${RUNNER_TEMP}/report.md" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: update issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VULN_COUNT: ${{ steps.check.outputs.vuln_count }}
+        run: |
+          gh label create "${ISSUE_LABEL}" --color d73a4a \
+            --description "CI の Python の既知の脆弱性 (python-vulns の workflow が管理する)" --force
+
+          issue=$(gh issue list --label "${ISSUE_LABEL}" --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          if [ "${VULN_COUNT}" -gt 0 ]; then
+            if [ -n "${issue}" ]; then
+              gh issue edit "${issue}" --body-file "${RUNNER_TEMP}/report.md"
+              echo "Issue #${issue} の本文を更新しました"
+            else
+              gh issue create --title "${ISSUE_TITLE}" --label "${ISSUE_LABEL}" \
+                --assignee "${ISSUE_ASSIGNEE}" --body-file "${RUNNER_TEMP}/report.md"
+            fi
+          elif [ -n "${issue}" ]; then
+            gh issue close "${issue}" --reason completed \
+              --comment "既知の脆弱性が無くなったため閉じます。"$'\n\n'"$(cat "${RUNNER_TEMP}/report.md")"
+          else
+            echo "既知の脆弱性はありません"
+          fi

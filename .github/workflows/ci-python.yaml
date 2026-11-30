@@ -12,6 +12,8 @@ on:
       - pyproject.toml
       - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
+      # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
+      - .github/workflows/python-vulns.yaml
   push:
     branches: [main]
     paths:
@@ -21,6 +23,8 @@ on:
       - pyproject.toml
       - scripts/check-python.sh
       - .github/workflows/ci-python.yaml
+      # Renovate が action だけを上げる PR でも、必須の検査 (この workflow) が走るようにする
+      - .github/workflows/python-vulns.yaml
 
 permissions:
   contents: read
