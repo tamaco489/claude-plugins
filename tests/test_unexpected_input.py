@@ -6,6 +6,9 @@ hook が例外で落ちると、Claude Code は止めるはずの操作を通し
 """
 
 import json
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Final
@@ -19,13 +22,18 @@ from _support import (
     EXIT_FAILURE,
     EXIT_SUCCESS,
     GH_FLOW_CONFIG_PATH,
+    GH_FLOW_DIR,
     GH_FLOW_HOOK,
     LABELS_PATH,
     LABELS_TABLE,
     READ_LABELS_SCRIPT,
+    RUN_TIMEOUT_SECONDS,
+    WARN,
     ProjectTestCase,
+    Run,
     aws_guard_decision,
     bash_payload,
+    child_env,
     deny_reason,
     encode_payload,
     gh_flow_decision,
@@ -85,6 +93,29 @@ BROKEN_CONFIGS: Final[tuple[str | bytes, ...]] = ("[]", '"x"', "null", "{broken"
 
 # 日本語を含む、規約に合わないコミット
 JAPANESE_BAD_COMMIT: Final = "git commit -m '#1 feat: 日本語の件名 (未定義)' -m '本文を書く。'"
+
+# 単独の surrogate。入力の JSON に \u エスケープで書けば、Claude Code からも届きうる。
+# U+DC80〜U+DCFF の内 (surrogateescape でバイトに戻せる) と外 (戻せない) の両方を試す
+LONE_SURROGATES: Final = ("\ud800", "\udcff")
+# aws-guard が止めるコマンド。service の名前に surrogate を入れ、止める文言に入るようにする
+AWS_DENY_WITH_SURROGATE: Final = "aws s3{} rm s3://bucket/key"
+# gh-flow が通し、systemMessage で知らせるコミット (subject が長い)。subject に surrogate を入れる
+LONG_SUBJECT_TEXT: Final = "あ" * 60
+GH_FLOW_LONG_COMMIT: Final = "git commit -m '#1 feat: {}{} (repo)' -m '本文を書く。'"
+
+# ファイルシステムの文字コードでデコードできない引数 (「存」の UTF-8 と、UTF-8 にも ASCII にも無いバイト)。
+# Python は surrogate (U+DC80〜U+DCFF) の文字列にする (PEP 383)。ロケールが ASCII の Linux で日本語のパスを
+# 渡したときと同じ状況を、ファイルシステムの文字コードが常に UTF-8 の macOS でも作るために使う
+UNDECODABLE_ARG: Final = b"\xe5\xad\x98\xff.md"
+# 落ちたときに stderr に出る語
+TRACEBACK_MARKER: Final = b"Traceback"
+
+# 日本語の名前のディレクトリ。プラグインをここに置き、ロケールが ASCII の Linux で __file__ を surrogate にする
+JAPANESE_DIR_NAME: Final = "日本語のディレクトリ"
+# コピーしないもの (テストの実行で作られるキャッシュ)
+COPY_IGNORED: Final = ("__pycache__",)
+# プラグインの中の hook の入口
+GH_FLOW_HOOK_PATH: Final = GH_FLOW_HOOK.relative_to(GH_FLOW_DIR)
 
 
 class UnreadableInputTest(ProjectTestCase):
@@ -209,6 +240,71 @@ class AsciiLocaleTest(ProjectTestCase):
         )
         self.assertEqual(failed.returncode, EXIT_FAILURE)
         self.assertIn("存在しない.md", failed.stderr)
+
+    def test_gh_flow_in_japanese_dir(self) -> None:
+        """日本語のディレクトリに入れたプラグインでも、止める文言に規約のパスを書ける
+
+        ロケールが ASCII の Linux では、__file__ から作る規約のパスが surrogate の文字列になる。
+        ファイルシステムの文字コードが常に UTF-8 の macOS では、surrogate にならないので、この状況は作れない
+        """
+        plugin = self.make_project() / JAPANESE_DIR_NAME / GH_FLOW_DIR.name
+        shutil.copytree(GH_FLOW_DIR, plugin, ignore=shutil.ignore_patterns(*COPY_IGNORED))
+        returncode, stdout, stderr = self.run_ascii(plugin / GH_FLOW_HOOK_PATH, bash_payload(JAPANESE_BAD_COMMIT))
+        self.assertEqual((returncode, stderr), (EXIT_SUCCESS, ""))
+        self.assertIn(f"{JAPANESE_DIR_NAME}/{GH_FLOW_DIR.name}/rules/", deny_reason(json.loads(stdout)) or "")
+
+
+class LoneSurrogateTest(ProjectTestCase):
+    """入力の JSON に単独の surrogate があっても落ちず、出力が正しい UTF-8 のまま判定を返す"""
+
+    def setUp(self) -> None:
+        self.project = self.make_labeled_project()
+
+    def run_surrogate(self, hook: Path, command: str) -> Run:
+        # ensure_ascii=True で \u エスケープにする。単独の surrogate は UTF-8 にできないため
+        stdin = json.dumps(bash_payload(command)).encode("ascii")
+        # run_script は stdout と stderr を厳密に UTF-8 として読むので、正しくない UTF-8 ならここで落ちる
+        return run_script(hook, stdin, project=self.project)
+
+    def test_aws_guard(self) -> None:
+        for surrogate in LONE_SURROGATES:
+            with self.subTest(surrogate=surrogate):
+                run = self.run_surrogate(AWS_GUARD_HOOK, AWS_DENY_WITH_SURROGATE.format(surrogate))
+                self.assertEqual(aws_guard_decision(run), DENY)
+                self.assertIn(surrogate.encode("unicode_escape").decode("ascii"), run.stderr)
+
+    def test_gh_flow(self) -> None:
+        for surrogate in LONE_SURROGATES:
+            with self.subTest(surrogate=surrogate):
+                run = self.run_surrogate(GH_FLOW_HOOK, GH_FLOW_LONG_COMMIT.format(LONG_SUBJECT_TEXT, surrogate))
+                self.assertEqual(gh_flow_decision(run), WARN)
+                message = str(gh_flow_output(run).get("systemMessage"))
+                self.assertIn(repr(surrogate)[1:-1], message)
+
+
+class UndecodableArgumentTest(ProjectTestCase):
+    """ファイルシステムの文字コードでデコードできない引数でも落ちず、元のバイト列のまま文言に書く"""
+
+    def run_read_labels(self, env: dict[str, str], removed_env: tuple[str, ...]) -> subprocess.CompletedProcess[bytes]:
+        # 引数をバイト列で渡し、出力もバイト列で比べる (UTF-8 でないバイトが、そのまま書き戻されるため)
+        return subprocess.run(
+            [sys.executable, str(READ_LABELS_SCRIPT), UNDECODABLE_ARG],
+            capture_output=True,
+            env=child_env(None, env, removed_env),
+            cwd=self.make_project(),
+            timeout=RUN_TIMEOUT_SECONDS,
+            check=False,
+        )
+
+    def test_read_labels(self) -> None:
+        # ロケールが UTF-8 の環境と ASCII の環境の両方で確かめる
+        for env, removed_env in (({}, ()), (ASCII_LOCALE_ENV, ASCII_LOCALE_REMOVED)):
+            with self.subTest(env=env):
+                run = self.run_read_labels(env, removed_env)
+                self.assertNotIn(TRACEBACK_MARKER, run.stderr)
+                self.assertEqual(run.returncode, EXIT_FAILURE, run.stderr)
+                self.assertIn(UNDECODABLE_ARG, run.stderr)
+                self.assertIn("定義ファイルが見つかりません".encode(), run.stderr)
 
 
 if __name__ == "__main__":
