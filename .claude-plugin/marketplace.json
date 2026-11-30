@@ -7,6 +7,11 @@
       "name": "gh-flow",
       "source": "./plugins/gh-flow",
       "description": "コミット・Issue・PR の規約の検査と、作成を進めるスキル"
+    },
+    {
+      "name": "aws-guard",
+      "source": "./plugins/aws-guard",
+      "description": "AWS を変更する操作を Claude が実行しないように止める hooks"
     }
   ]
 }

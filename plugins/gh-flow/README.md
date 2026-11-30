@@ -31,11 +31,23 @@
 
 ## プロジェクト側に置かれるもの
 
-| ファイル                                                   | 中身                                                         |
-| ---------------------------------------------------------- | ------------------------------------------------------------ |
-| `.claude/rules/github/labels.md`                           | そのプロジェクトのラベルの表。hooks と skills が実行時に読む |
-| `.github/ISSUE_TEMPLATE/` `.github/PULL_REQUEST_TEMPLATE/` | プラグインのテンプレートのコピー。GitHub の Web UI で使う    |
-| `CLAUDE.md` の 1 節                                        | gh-flow の規約とスキルを使うことの案内                       |
+| ファイル                                                   | 中身                                                               |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| `.claude/gh-flow.json`                                     | 進め方の設定。`release_branch: false` でリリースブランチを使わない |
+| `.claude/rules/github/labels.md`                           | そのプロジェクトのラベルの表。hooks と skills が実行時に読む       |
+| `.github/ISSUE_TEMPLATE/` `.github/PULL_REQUEST_TEMPLATE/` | プラグインのテンプレートのコピー。GitHub の Web UI で使う          |
+| `CLAUDE.md` の 1 節                                        | gh-flow の規約とスキルを使うことの案内                             |
+
+## 進め方の選択
+
+複数の PR にまたがる作業は、メイン Issue とサブ Issue に分ける。サブ PR の行き先は `.claude/gh-flow.json` で選ぶ。
+
+| `release_branch`        | サブ PR の行き先                                       |
+| ----------------------- | ------------------------------------------------------ |
+| `true` または設定が無い | リリースブランチ。最後にリリース PR で `main` へ入れる |
+| `false`                 | `main` へ直接。リリース PR は使わない                  |
+
+詳細は [rules/issue.md](rules/issue.md) を参照。push したあとの CI の監視と、作業用のコピー (git worktree) の片付けは [rules/after-push.md](rules/after-push.md) に従う。
 
 規約とテンプレートの原本はプラグインの `rules/` と `templates/` にある。hooks が検査する見出しとテンプレートを揃えるため、プロジェクト側のテンプレートは直接編集しない。
 

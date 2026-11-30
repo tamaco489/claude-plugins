@@ -16,7 +16,8 @@ description: "git の差分を適切な粒度でグループ化し、コミッ�
 | 5    | コミット実行           | グループ単位で `git add` → `git commit` を順に実行する           |
 | 6    | push                   | Bash の `git push` で現在のブランチを push する                  |
 | 7    | PR 確認・作成 (任意)   | 既存 PR を確認し、なければテンプレートに従って作成する           |
-| 8    | 結果報告               | コミット数・push 結果・PR URL をユーザーに報告する               |
+| 8    | CI の監視              | PR があれば、バックグラウンドのエージェントに CI を監視させる    |
+| 9    | 結果報告               | コミット数・push 結果・PR URL をユーザーに報告する               |
 
 ## 制約事項
 
@@ -62,6 +63,15 @@ git branch --show-current
 | `chore/issue-N/…` など   | `main`           | `single.md`  |
 | `release/main-issue-N/…` | —                | —            |
 | `main`                   | —                | —            |
+
+**プロジェクトの `.claude/gh-flow.json` で `release_branch` が `false` なら、リリースブランチを使わない** (`${CLAUDE_PLUGIN_ROOT}/rules/issue.md`)。
+
+```bash
+cat .claude/gh-flow.json 2>/dev/null
+```
+
+- サブ Issue の作業も `<種別>/issue-<サブ Issue の番号>/…` のブランチで行い、base は `main`、テンプレートは `single.md` にする
+- `sub-issue-` や `release/` のブランチにいる場合は、ブランチ名が規約に合わないことを伝え、切り直すかをユーザーに確認する
 
 - **`main` の場合**: 「現在 `main` ブランチです。作業ブランチを切りますか？」と確認する。直接コミットはしない
 - **リリースブランチの場合**: コミットと push は行うが、**PR は作成しない。** リリース PR は `/gh-flow:create-release-pr` スキルの担当 (`${CLAUDE_PLUGIN_ROOT}/rules/pr-description.md`)
@@ -166,23 +176,35 @@ push 完了後、GitHub MCP (`list_pull_requests`) で現在のブランチの P
 既存 PR なし → 「PR を作成しますか？ (y/n)」とユーザーに確認する
 ```
 
-**No** の場合はそのまま Step 8 へ進む。
+**No** の場合は Step 8 を飛ばして Step 9 へ進む。
 
 **Yes** の場合は GitHub MCP (`create_pull_request`) で PR を作成する。
 
 - base は Step 2 で決めたブランチにする
 - タイトルは `${CLAUDE_PLUGIN_ROOT}/rules/pr-description.md` の 3 形式から、ブランチに対応するものを選ぶ
 - 本文は Step 2 で決めたテンプレートを読み、その見出し構成のまま埋める。埋められない項目とコメント (`<!-- -->`) は削除する
-- `create_pull_request` はラベルを受け取らないため、作成後に `gh pr edit <番号> --add-label "<ラベル>,<ラベル>"` で付ける。
+- `create_pull_request` はラベルとアサイニーを受け取らないため、作成後に `gh pr edit <番号> --add-label "<ラベル>,<ラベル>" --add-assignee "@me"` で付ける。
   **Step 1 で把握した変更ファイルのパスから領域を割り出す。** 対応する Issue のラベルより、実際に変更した範囲を優先する
 - **GitHub 上に無いラベルを渡すとエラーになる。** その場合は `/gh-flow:sync-labels` スキルで同期してからやり直す
+- 本文の「関連 Issue」には `Closes #<Issue の番号>` を書く。リリースブランチを使わないプロジェクトでは、サブ Issue の番号を書く
 - PR の URL と付けたラベルをユーザーに報告する
 
-### Step 8: 結果報告
+### Step 8: CI の監視
+
+**PR がある (既存、または Step 7 で作成した) なら、毎回 CI の監視を始める。** 手順は `${CLAUDE_PLUGIN_ROOT}/rules/after-push.md` に従う。
+
+- Agent ツールでバックグラウンドのエージェントを起動し、監視を待たずに Step 9 へ進む
+- プロジェクトの `CLAUDE.md` と `.claude/rules/` に CI の確認項目があれば、エージェントへの依頼に含める
+- 結果が届いたらユーザーに伝える
+
+**このスキルを作業用のコピー (`.claude/worktrees/`) の中で実行した場合は、** 報告を受け取ったメインのセッションが、`after-push.md` の手順で作業用のコピーを片付ける。
+
+### Step 9: 結果報告
 
 以下をユーザーに報告する。
 
 - 作成したコミット数とその一覧 (hash・メッセージ)
 - push 先のブランチ名
 - PR URL (作成した場合のみ)
+- CI の監視を始めたか
 - エラーが発生した場合はその内容と原因
