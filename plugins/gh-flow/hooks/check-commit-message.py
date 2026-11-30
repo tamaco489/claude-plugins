@@ -46,7 +46,49 @@ def rules_text(scopes: list[str]) -> str:
     )
 
 
-COMMIT_RE = re.compile(r"(?:^|[;&|(]|\n)\s*git\s+(?:-\S+\s+|--\S+\s+)*commit\b")
+# 値を取る git の前置オプション (`git -C <dir> commit`) は、値と合わせて 2 語で読み飛ばす
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
+
+# 前置オプションの値: "my dir" / 'my dir' / dir
+# 選択肢の先頭の文字が重ならないようにし、- で始まる語は値にしない (バックトラックが膨らまないように)
+GIT_OPTION_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'-]\S*)"""
+
+# git commit / git -C dir commit / git -C "my dir" commit / git --git-dir=.git commit
+COMMIT_RE = re.compile(
+    r"(?:^|[;&|(]|\n)\s*git\s+"
+    rf"(?:(?:{'|'.join(GIT_VALUE_OPTIONS)})\s+{GIT_OPTION_VALUE}\s+|-\S+\s+)*commit\b"
+)
+
+# commit の引数の語を、ほかのコマンドから切り離す区切り
+COMMAND_SEPARATORS = {";", "&&", "||", "|", "\n"}
+
+# メッセージを変更しない・エディタで書くため検査しない、commit の後のオプション
+# (commit の前の `git -C <dir>` はディレクトリの指定なので含めない)
+SKIP_OPTIONS = ("--no-edit", "-C", "--reuse-message", "-c", "--reedit-message", "--fixup", "--squash")
+
+# メッセージを指定するオプション
+MESSAGE_OPTIONS = ("-m", "--message")
+MESSAGE_SOURCE_OPTIONS = ("-m", "--message", "-F", "--file")
+
+# 値を取る git commit の短いオプション。`-am msg` `-amfoo` のようにまとめて書ける
+SHORT_VALUE_OPTIONS = "mFCct"
+# 値を省略できる短いオプション (-S<keyid>、-u<mode>)。値はつなげて書いたときだけ取る
+SHORT_OPTIONAL_VALUE_OPTIONS = "Su"
+# 値を取る git commit の長いオプション。`--message msg` と `--message=msg` の両方を受ける
+LONG_VALUE_OPTIONS = (
+    "--message",
+    "--file",
+    "--reuse-message",
+    "--reedit-message",
+    "--fixup",
+    "--squash",
+    "--author",
+    "--date",
+    "--template",
+    "--cleanup",
+    "--trailer",
+    "--pathspec-from-file",
+)
 
 
 def strip_heredocs(command: str) -> str:
@@ -72,7 +114,87 @@ def commit_position(command: str) -> int | None:
     return None
 
 
-def extract_message(command: str, commit_pos: int) -> str | None:
+def commit_args(command: str, commit_pos: int) -> list[str] | None:
+    """git commit の後ろの語を、そのコマンドの区切り (`;` `&&` `||` `|` 改行) の手前まで返す
+
+    クォートを閉じていないなど、語に分けられない場合は None を返す。
+    """
+    # 行の継続 (\ と改行) は改行の区切りではないため、空白にしてから分ける
+    text = strip_heredocs(command[commit_pos:]).replace("\\\n", " ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|\n")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    # メッセージの先頭の `#1` をコメントとして読み捨てないようにする
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+
+    # tokens[0] は git。値を取る前置オプションを読み飛ばして commit を探す
+    i = 1
+    while i < len(tokens) and tokens[i] != "commit":
+        i += 2 if tokens[i] in GIT_VALUE_OPTIONS else 1
+    args = []
+    for token in tokens[i + 1 :]:
+        if token in COMMAND_SEPARATORS:
+            break
+        args.append(token)
+    return args
+
+
+def commit_options(args: list[str]) -> list[tuple[str, str | None]]:
+    """git commit の引数を (オプション, 値) の並びに分ける
+
+    `-am msg` は ("-a", None), ("-m", "msg")、`-amfoo` は ("-a", None), ("-m", "foo") になる。
+    値の中身 (-m のメッセージなど) をオプションと読み違えないよう、値は語ごと読み飛ばす。
+    オプションでない語 (パス) と `--` より後は含めない。値が無いときは None にする。
+    """
+    options: list[tuple[str, str | None]] = []
+    i = 0
+    while i < len(args):
+        token = args[i]
+        i += 1
+        if token == "--":
+            break
+        if token.startswith("--"):
+            name, eq, value = token.partition("=")
+            if eq:
+                options.append((name, value))
+            elif name in LONG_VALUE_OPTIONS:
+                options.append((name, args[i] if i < len(args) else None))
+                i += 1
+            else:
+                options.append((name, None))
+        elif token.startswith("-") and len(token) > 1:
+            # まとめた短いオプションは 1 文字ずつ見る。値を取るものの後ろは、すべてその値
+            for j, char in enumerate(token[1:], start=2):
+                rest = token[j:]
+                if char in SHORT_VALUE_OPTIONS:
+                    if rest:
+                        options.append((f"-{char}", rest))
+                    else:
+                        options.append((f"-{char}", args[i] if i < len(args) else None))
+                        i += 1
+                    break
+                if char in SHORT_OPTIONAL_VALUE_OPTIONS:
+                    options.append((f"-{char}", rest or None))
+                    break
+                options.append((f"-{char}", None))
+    return options
+
+
+def skips_check(args: list[str]) -> bool:
+    """メッセージを変更しない・エディタで書く commit かを返す"""
+    names = [name for name, _ in commit_options(args)]
+    if any(name in SKIP_OPTIONS for name in names):
+        return True
+    # --amend だけならメッセージを変えない (-m などがあれば、そのメッセージを検査する)
+    has_message = any(name in MESSAGE_SOURCE_OPTIONS for name in names)
+    return "--amend" in names and not has_message
+
+
+def extract_message(command: str, commit_pos: int, args: list[str]) -> str | None:
     """git commit の -m / --message に渡された文字列を取り出す"""
     # heredoc 形式 (git commit -m "$(cat <<'EOF' ... EOF)")
     # 1 つのコマンドに複数のヒアドキュメントがある場合に備え、git commit より後のものを使う
@@ -80,21 +202,9 @@ def extract_message(command: str, commit_pos: int) -> str | None:
         if heredoc.start() > commit_pos:
             return heredoc.group(2)
 
-    try:
-        tokens = shlex.split(strip_heredocs(command))
-    except ValueError:
-        return None
-
     # git は -m を複数受け取ると段落として連結するため、同じ形に組み立てる
-    messages = []
-    for i, token in enumerate(tokens):
-        if token in ("-m", "--message"):
-            if i + 1 < len(tokens):
-                messages.append(tokens[i + 1])
-        elif token.startswith("--message="):
-            messages.append(token[len("--message=") :])
-        elif token.startswith("-m") and len(token) > 2:
-            messages.append(token[2:])
+    # ほかのコマンド (git tag -m など) の -m を拾わないよう、commit の引数だけを見る
+    messages = [value for name, value in commit_options(args) if name in MESSAGE_OPTIONS and value is not None]
     return "\n\n".join(messages) if messages else None
 
 
@@ -110,11 +220,15 @@ def main():
     if commit_pos is None:
         allow()
 
-    # メッセージを変更しない・エディタで書く場合は検査しない
-    if re.search(r"--no-edit|--amend\s*$|-C\b|--reuse-message|--fixup|--squash", command):
+    args = commit_args(command, commit_pos)
+    if args is None:
         allow()
 
-    message = extract_message(command, commit_pos)
+    # メッセージを変更しない・エディタで書く場合は検査しない
+    if skips_check(args):
+        allow()
+
+    message = extract_message(command, commit_pos, args)
     if message is None:
         allow()
 
