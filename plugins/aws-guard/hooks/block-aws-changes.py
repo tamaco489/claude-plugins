@@ -19,9 +19,12 @@
 
 コマンドは ; && || | ( ) 改行 で区切り、区切りごとに先頭のコマンドを見る
     - heredoc の本文と、クォートの中の文字は区切りとして扱わない (文章の中の語を、コマンドと取り違えないため)
+    - heredoc の本文は、開始の次の行から、区切りの語だけの行 (<<- なら先頭のタブを許す) の手前まで。
+      終わりの行が無いものは heredoc として扱わず、中も調べる
     - bash -c / sh -c に渡した文字列は、中身も同じように調べる
 """
 
+import bisect
 import io
 import json
 import os
@@ -55,7 +58,14 @@ AWS_MCP_ALLOW = {"search_functions"}
 
 PREFIX_COMMANDS = {"env", "sudo", "time", "nohup", "command", "exec", "xargs"}
 SEPARATORS = set(";&|()")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
+
+# heredoc の開始: <<EOF、<< EOF、<<'EOF'、<<"EOF"、<<\EOF、<<-EOF (<<< はヒアストリングなので含めない)
+# 1 つ目のグループは <<- の -、2 つ目は区切りの語 (クォートを外す前)
+HEREDOC_START = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|()<>'\"\\])+)")
+# 区切りの語の部品: 'EOF' / "EOF" / \E / EOF。どれか 1 つのグループだけが一致する
+HEREDOC_WORD_PART = re.compile(r"'([^'\n]*)'|\"([^\"\n]*)\"|\\(.)|([^'\"\\]+)")
+# <<- のとき、終わりの行の先頭で許される文字
+HEREDOC_DASH_INDENT = "\t"
 
 
 def load_config(payload):
@@ -88,9 +98,63 @@ def string_set(value):
     return set()
 
 
+def heredoc_delimiter(word: str) -> str:
+    """<<'EOF' や <<E"O"F の語から、シェルと同じくクォートとバックスラッシュを外した区切りの語を返す"""
+    return "".join(part.group(part.lastindex or 0) for part in HEREDOC_WORD_PART.finditer(word))
+
+
+def heredoc_spans(command: str) -> list[tuple[int, int]]:
+    """heredoc として取り除く範囲 (開始の <<EOF と、本文から終わりの行の改行まで) を、位置の順に返す
+
+    シェルと同じく、本文は開始の行の次の行から、区切りの語だけの行の手前まで。
+    <<- のときは、終わりの行の先頭のタブを許す。同じ行に開始が複数あれば、本文は順に続く。
+    本文の中の << は、heredoc の開始として扱わない。
+    終わりの行が無いもの (シェルでは入力の最後までが本文になる) は、heredoc として扱わない。
+    << がクォートの中の文字などで heredoc でない場合に、後ろのコマンドを調べずに通さないため。
+    """
+    lines = command.split("\n")
+    line_starts = [0]
+    for line in lines[:-1]:
+        line_starts.append(line_starts[-1] + len(line) + 1)
+
+    # 行の中身ごとに、その行の番号を引けるようにする。開始ごとに後ろの行を読み直すと、
+    # 閉じていない開始が続く入力で、時間が入力の長さの 2 乗に増えるため
+    exact_lines: dict[str, list[int]] = {}
+    dash_lines: dict[str, list[int]] = {}
+    for number, line in enumerate(lines):
+        exact_lines.setdefault(line, []).append(number)
+        dash_lines.setdefault(line.lstrip(HEREDOC_DASH_INDENT), []).append(number)
+
+    spans: list[tuple[int, int]] = []
+    number = 0
+    while number < len(lines):
+        body_line = number + 1
+        for start in HEREDOC_START.finditer(lines[number]):
+            candidates = (dash_lines if start.group(1) else exact_lines).get(heredoc_delimiter(start.group(2)), [])
+            index = bisect.bisect_left(candidates, body_line)
+            if index == len(candidates):
+                continue
+            end_line = candidates[index]
+            offset = line_starts[number]
+            spans.append((offset + start.start(), offset + start.end()))
+            # 終わりの行は、その後ろの改行まで除く
+            spans.append((line_starts[body_line], line_starts[end_line] + len(lines[end_line]) + 1))
+            body_line = end_line + 1
+        # 本文と終わりの行は命令ではないので、開始を探さずに飛ばす
+        number = body_line
+    # 同じ行に開始が 2 つあると、2 つ目の開始は 1 つ目の本文より前にあるため、位置の順に並べ直す
+    return sorted(spans)
+
+
 def strip_heredocs(command):
-    """heredoc の本文を取り除く (開始の行の残りは残す)"""
-    return HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0].split("<<", 1)[0], command)
+    """heredoc の開始 (<<EOF) と本文、終わりの行を取り除く (開始の行の残りは残す)"""
+    pieces: list[str] = []
+    pos = 0
+    for start, end in heredoc_spans(command):
+        pieces.append(command[pos:start])
+        pos = end
+    pieces.append(command[pos:])
+    return "".join(pieces)
 
 
 def newlines_to_separators(command):
