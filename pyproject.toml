@@ -1,4 +1,4 @@
-# hooks とスキルのスクリプトの静的検査 (ruff、mypy) の設定。CI は .github/workflows/ci-python.yaml
+# hooks とスキルのスクリプトの静的検査 (ruff、mypy) の設定。検査を流すのは scripts/check-python.sh
 # プラグインは利用者の python3 で動くため、標準ライブラリだけを使い、3.12 で動く書き方にする
 
 [tool.ruff]

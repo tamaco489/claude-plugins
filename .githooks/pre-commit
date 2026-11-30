@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# git commit の前に、CI (ci-python) と同じ検査を流す。中身は scripts/check-python.sh
+#
+# 有効にするには、clone したあとに 1 回だけ実行する: git config core.hooksPath .githooks
+# 検査に関係するファイルを commit に含まないときは、検査しない (CI の paths と揃える)
+
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+if ! git diff --cached --name-only --diff-filter=ACMR \
+  | grep -qE '\.(py|md)$|^pyproject\.toml$|^scripts/check-python\.sh$'; then
+  exit 0
+fi
+
+if ! scripts/check-python.sh; then
+  echo >&2
+  echo "pre-commit: 検査が通らなかったため、commit を止めました。直してから git add し直してください。" >&2
+  exit 1
+fi
