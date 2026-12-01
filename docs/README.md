@@ -15,15 +15,6 @@ The plugin documents are written in Japanese.
 
 ## Installation
 
-This is a private repository, so Claude Code clones it with your git credentials. Configure git to use the gh credentials first.
-
-```sh
-gh auth login
-gh auth setup-git
-```
-
-If you use a fine-grained PAT, include `tamaco489/claude-plugins` in Repository access and set Contents to Read.
-
 After adding the marketplace, install **only the plugins you use**. The plugins are independent, and each works on its own.
 
 ```text

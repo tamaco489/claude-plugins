@@ -13,15 +13,6 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。
 
 ## 導入
 
-private リポジトリなので、Claude Code は git の認証情報で clone する。先に gh の認証情報を git に設定する。
-
-```sh
-gh auth login
-gh auth setup-git
-```
-
-fine-grained PAT を使う場合は、Repository access に `tamaco489/claude-plugins` を含め、Contents を Read にする。
-
 マーケットプレイスを追加したあと、**使うプラグインだけ**を入れる。プラグイン同士は独立していて、1 つだけでも動く。
 
 ```text
