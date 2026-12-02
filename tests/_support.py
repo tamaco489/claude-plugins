@@ -53,6 +53,8 @@ sys.exit(emit(check(payload)))
 """
 # python の、文字列をスクリプトとして実行するオプション
 PYTHON_COMMAND_OPTION: Final = "-c"
+# python の、標準入力からスクリプトを読む引数
+PYTHON_STDIN_SCRIPT: Final = "-"
 
 AWS_GUARD_DIR: Final = REPO_ROOT / "plugins" / "aws-guard"
 AWS_GUARD_HOOKS_DIR: Final = AWS_GUARD_DIR / "hooks"
@@ -206,6 +208,17 @@ def run_script(
     return run_process(argv, stdin, project=project, env=env, removed_env=removed_env, cwd=cwd)
 
 
+def run_python_code(code: str, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Run:
+    """Python のコードを、標準入力から読ませて別のプロセスで流す
+
+    -c の引数で渡さないのは、Linux でロケールが ASCII のとき、引数の日本語が surrogate になり、
+    Python がコマンドを読めずに落ちるため (macOS は引数を常に UTF-8 で読むので、手元では再現しない)。
+    標準入力から読むコードは、ロケールに関係なく UTF-8 のソースとして読まれる。
+    """
+    argv = [sys.executable, PYTHON_STDIN_SCRIPT, *args]
+    return run_process(argv, code.encode("utf-8"), env=env, cwd=SCRIPTS_DIR)
+
+
 def run_script_main(script: Path, fakes: str, *, env: Mapping[str, str] | None = None) -> Run:
     """scripts/ のスクリプトの main を、別のプロセスで流す
 
@@ -213,8 +226,7 @@ def run_script_main(script: Path, fakes: str, *, env: Mapping[str, str] | None =
     ロケールなど、プロセスの外の条件で振る舞いが変わるものを確かめるため。
     """
     code = SCRIPT_MAIN_RUNNER + fakes + SCRIPT_MAIN_CALL
-    argv = [sys.executable, PYTHON_COMMAND_OPTION, code, str(SCRIPTS_DIR), str(script)]
-    return run_process(argv, env=env, cwd=SCRIPTS_DIR)
+    return run_python_code(code, [str(SCRIPTS_DIR), str(script)], env=env)
 
 
 def encode_payload(payload: object) -> bytes:

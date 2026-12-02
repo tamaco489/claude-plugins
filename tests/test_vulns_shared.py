@@ -19,14 +19,14 @@ from unittest import mock
 
 from _support import (
     ASCII_LOCALE_ENV,
+    EXIT_FAILURE,
     EXIT_SUCCESS,
     NPM_VULNS_SCRIPT,
-    PYTHON_COMMAND_OPTION,
     SCRIPTS_DIR,
     FakeResponse,
     NetworkFreeTestCase,
     load_script_module,
-    run_process,
+    run_python_code,
 )
 
 # スクリプトが import する _vulns と同じ名前で読み、同じモジュールにする (差し替えがスクリプトの側にも効く)
@@ -56,6 +56,10 @@ import _vulns
 _vulns.configure_output()
 print("日本語 \\ud800")
 print("エラー \\ud800", file=sys.stderr)
+"""
+# configure_output を呼ばずに日本語を書くスクリプト。ロケールが ASCII の環境が作れていれば落ちる (対照)
+UNCONFIGURED_OUTPUT_SCRIPT: Final = """
+print("日本語")
 """
 
 
@@ -375,11 +379,16 @@ class SharedModuleTest(NetworkFreeTestCase):
 class ConfigureOutputTest(NetworkFreeTestCase):
     def test_ascii_locale(self) -> None:
         """ロケールが ASCII でも、日本語を UTF-8 で書き、UTF-8 で書けない文字でも落ちない"""
-        argv = [sys.executable, PYTHON_COMMAND_OPTION, CONFIGURED_OUTPUT_SCRIPT, str(SCRIPTS_DIR)]
-        run = run_process(argv, env=ASCII_LOCALE_ENV, cwd=SCRIPTS_DIR)
+        run = run_python_code(CONFIGURED_OUTPUT_SCRIPT, [str(SCRIPTS_DIR)], env=ASCII_LOCALE_ENV)
         self.assertEqual(run.returncode, EXIT_SUCCESS, run.stderr)
         self.assertEqual(run.stdout, "日本語 \\ud800\n")
         self.assertEqual(run.stderr, "エラー \\ud800\n")
+
+    def test_ascii_locale_without_configure(self) -> None:
+        """対照: configure_output を呼ばなければ、同じ環境で日本語を書けずに落ちる (環境が ASCII になっている)"""
+        run = run_python_code(UNCONFIGURED_OUTPUT_SCRIPT, [], env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_FAILURE, run.stderr)
+        self.assertIn("UnicodeEncodeError", run.stderr)
 
 
 class GithubOutputTest(NetworkFreeTestCase):
