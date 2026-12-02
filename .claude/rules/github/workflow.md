@@ -35,3 +35,12 @@ git config core.hooksPath .githooks
 - ブランチ名は `<type>/<内容>` (例: `feat/gh-flow-options`)
 - PR のアサイニーは `tamaco489` にする
 - コミットと PR の作成は、ユーザーに頼まれたときだけ行う。マージはユーザーが行う
+
+## PR のレビュー
+
+PR に `@claude` を含むコメントを書くと、Claude Code が PR をレビューし、結果をコメントで返す (`.github/workflows/claude-review.yaml`)。
+
+- 動かせるのは、リポジトリの持ち主のコメントだけ
+- レビューは `code-reviewer` と、言語に合わせて `python-reviewer` か `mod-reviewer` が行う。ファイルは変えない
+- 毎回の PR では動かない。Claude の利用枠 (サブスク) を使うので、レビューが欲しいときだけコメントする
+- 認証には、secrets の `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` で作るトークン) を使う
