@@ -2,12 +2,14 @@
 
 OSV は呼ばない。OpenerDirector.open を、作った応答を返すものに差し替える。
 応答の形が違うときに、0 件として扱わず ValueError にすること (脆弱性を見落とさないため)、
-https でない URL を開かずリダイレクトも追わないこと、OSV の文字列を Issue の本文に安全に書くことを確かめる。
+https でない URL を開かずリダイレクトも追わないこと、別のホストへのリダイレクトでトークンを送らないこと、
+読む量に上限があること、OSV の文字列を Issue の本文に安全に書くこと、ロケールが ASCII でも落ちないことを確かめる。
 """
 
 import io
 import json
 import os
+import sys
 import unittest
 import urllib.error
 import urllib.request
@@ -15,9 +17,22 @@ from http.client import HTTPMessage
 from typing import Final
 from unittest import mock
 
-from _support import SCRIPTS_DIR, FakeResponse, NetworkFreeTestCase, load_script_module
+from _support import (
+    ASCII_LOCALE_ENV,
+    EXIT_FAILURE,
+    EXIT_SUCCESS,
+    NPM_VULNS_SCRIPT,
+    SCRIPTS_DIR,
+    FakeResponse,
+    NetworkFreeTestCase,
+    load_script_module,
+    run_python_code,
+)
 
-shared = load_script_module("_vulns_under_test", SCRIPTS_DIR / "_vulns.py")
+# スクリプトが import する _vulns と同じ名前で読み、同じモジュールにする (差し替えがスクリプトの側にも効く)
+SHARED_MODULE: Final = "_vulns"
+shared = load_script_module(SHARED_MODULE, SCRIPTS_DIR / "_vulns.py")
+npm = load_script_module("check_npm_vulns", NPM_VULNS_SCRIPT)
 
 PACKAGE_QUERY: Final = {"package": {"name": "prettier", "ecosystem": "npm"}, "version": "3.10.1"}
 VULN: Final = {"id": "GHSA-xxxx-yyyy-zzzz", "aliases": ["CVE-2026-0001"], "summary": "概要"}
@@ -26,6 +41,26 @@ ZWSP: Final = "\u200b"
 # GitHub の Issue の本文の上限 (文字数)。コードの定数を使わず、GitHub の値をそのまま書く
 GITHUB_BODY_LIMIT: Final = 65536
 REDIRECT_FOUND: Final = 302
+# リダイレクトのテストで送る、元の要求
+REDIRECT_FROM: Final = "https://api.github.com/repos/a/b"
+TOKEN_HEADER: Final = "Authorization"
+# 単独の surrogate。JSON の "\\ud800" を読むとできる。UTF-8 では書けない
+LONE_SURROGATE: Final = "\ud800"
+# configure_output を呼んでから、日本語と単独の surrogate を書くスクリプト。引数は scripts/
+CONFIGURED_OUTPUT_SCRIPT: Final = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import _vulns
+
+_vulns.configure_output()
+print("日本語 \\ud800")
+print("エラー \\ud800", file=sys.stderr)
+"""
+# configure_output を呼ばずに日本語を書くスクリプト。ロケールが ASCII の環境が作れていれば落ちる (対照)
+UNCONFIGURED_OUTPUT_SCRIPT: Final = """
+print("日本語")
+"""
 
 
 class ParseOsvResultTest(NetworkFreeTestCase):
@@ -150,6 +185,37 @@ class TextTest(NetworkFreeTestCase):
             ["- CVE-2026-0001: GHSA-xxxx-yyyy-zzzz", f"- GHSA-@{ZWSP}x: &lt;b&gt;", "- GHSA-solo: なし"],
         )
 
+    def test_ids_on_one_line(self) -> None:
+        """ID の改行や空白の並びは 1 つの空白にまとめ、箇条書きやリンクの行を崩さない"""
+        grouped = shared.group_by_cve([{"id": "GHSA-a\n- 偽の行", "aliases": ["CVE-2026-0009", "PSF-\r\n\t 1  "]}])
+        self.assertEqual(shared.alias_lines(grouped), ["- CVE-2026-0009: GHSA-a - 偽の行, PSF- 1"])
+        link = shared.osv_link(shared.Vulnerability(key="GHSA-a\n\n| x |", summary=""))
+        self.assertEqual(link, "[GHSA-a \\| x \\|](https://osv.dev/vulnerability/GHSA-a%0A%0A%7C%20x%20%7C)")
+        for line in (*shared.alias_lines(grouped), link):
+            with self.subTest(line=line):
+                self.assertNotIn("\n", line)
+                self.assertNotIn("\r", line)
+
+
+class FailureReportTest(NetworkFreeTestCase):
+    def test_reasons(self) -> None:
+        """理由は行ごとにエスケープした箇条書きにし、見出しを付ける"""
+        error = ValueError("x.sh:3: 読めない注釈です: '<!-- @team #1'\n  注釈の末尾は depName=<名前>\n\n")
+        report = shared.failure_report("調べられなかった", error)
+        self.assertTrue(report.startswith("## 調べられなかった\n"), report)
+        self.assertIn(f"- x.sh:3: 読めない注釈です: '&lt;!-- @{ZWSP}team #{ZWSP}1'\n", report)
+        self.assertIn("- 注釈の末尾は depName=&lt;名前&gt;\n", report)
+        self.assertTrue(report.endswith("&gt;\n"), report)
+
+    def test_empty_reason(self) -> None:
+        self.assertIn(f"- {shared.NO_REASON}\n", shared.failure_report("t", ValueError("")))
+
+    def test_long_reason(self) -> None:
+        """理由が長くても、Issue の本文の上限に収める"""
+        report = shared.failure_report("t", ValueError("あ\n" * GITHUB_BODY_LIMIT))
+        self.assertLessEqual(len(report.encode()), GITHUB_BODY_LIMIT)
+        self.assertTrue(report.endswith(shared.TRUNCATED_NOTE))
+
 
 class FitIssueBodyTest(NetworkFreeTestCase):
     def test_short(self) -> None:
@@ -179,6 +245,14 @@ class FitIssueBodyTest(NetworkFreeTestCase):
         self.assertLessEqual(len(fitted.encode()), size - 1)
         self.assertTrue(fitted.endswith(shared.TRUNCATED_NOTE))
 
+    def test_lone_surrogate(self) -> None:
+        """UTF-8 で書けない文字があっても落ちず、標準出力に書く形 (\\ud800) の大きさで数える"""
+        text = f"a{LONE_SURROGATE}\n" * 1000
+        written = len(text.encode("utf-8", "backslashreplace"))
+        self.assertEqual(shared.fit_issue_body(text, limit=written), text)
+        fitted = shared.fit_issue_body(text, limit=written - 1)
+        self.assertLessEqual(len(fitted.encode("utf-8", "backslashreplace")), written - 1)
+
     def test_one_long_line(self) -> None:
         """1 行だけで上限を超えても、上限に収める"""
         fitted = shared.fit_issue_body("a" * (GITHUB_BODY_LIMIT * 2))
@@ -204,23 +278,27 @@ class OpenUrlTest(NetworkFreeTestCase):
                 with self.assertRaisesRegex(ValueError, "https://"):
                     shared.fetch_json("https://registry.npmjs.org/x")
 
-    def redirect(self, location: str) -> str:
-        """https の要求に、location へのリダイレクトが返ったとき、リダイレクトの handler が追う先の URL を返す
+    def followed_request(self, location: str) -> urllib.request.Request:
+        """https の要求に、location へのリダイレクトが返ったとき、リダイレクトの handler が追う先の要求を返す
 
-        追う先を開く (parent.open) ところは、通信しないよう差し替える。
+        元の要求にはトークン (Authorization) を付ける。追う先を開く (parent.open) ところは、通信しないよう差し替える。
         """
         handler = shared.HttpsOnlyRedirectHandler()
         handler.parent = mock.Mock()
         handler.parent.open.side_effect = lambda request, timeout=None: request
         headers = HTTPMessage()
         headers["location"] = location
-        request = urllib.request.Request("https://api.github.com/repos/a/b", headers={"Authorization": "Bearer secret"})
+        request = urllib.request.Request(REDIRECT_FROM, headers={TOKEN_HEADER: "Bearer secret"})
         # OpenerDirector.open が要求に付ける値。追う先を開くときに使われる
         request.timeout = shared.HTTP_TIMEOUT_SECONDS
         followed: object = handler.http_error_302(request, io.BytesIO(b""), REDIRECT_FOUND, "Found", headers)
         if not isinstance(followed, urllib.request.Request):
             self.fail(f"リダイレクトを追いませんでした: {followed!r}")
-        return followed.full_url
+        return followed
+
+    def redirect(self, location: str) -> str:
+        """リダイレクトの handler が追う先の URL を返す"""
+        return self.followed_request(location).full_url
 
     def test_redirect_to_http(self) -> None:
         """http へのリダイレクトは、追う前に止める (トークンを http で送らない)"""
@@ -238,6 +316,39 @@ class OpenUrlTest(NetworkFreeTestCase):
             with self.subTest(location=location):
                 self.assertEqual(self.redirect(location), expected)
 
+    def test_redirect_authorization(self) -> None:
+        """同じホスト (大文字と小文字は区別しない) へはトークンを付けたまま、別のホストやポートへは外して追う"""
+        cases = (
+            ("https://api.github.com/repositories/1", True),
+            ("/repositories/1", True),
+            ("https://API.GitHub.com/repositories/1", True),
+            ("https://codeload.github.com/a/b", False),
+            ("https://api.github.com:8443/repositories/1", False),
+            ("https://api.github.com.evil.example/x", False),
+            ("https://evil.example/@api.github.com/x", False),
+        )
+        for location, kept in cases:
+            with self.subTest(location=location):
+                self.assertEqual(self.followed_request(location).has_header(TOKEN_HEADER), kept)
+
+    def test_read_limit(self) -> None:
+        """本文は上限まで読む。上限を超えたら、途中までの本文を使わずに ValueError にする"""
+        limit = 16
+        url = "https://registry.npmjs.org/x"
+        cases = ((b"x" * limit, True), (b"x" * (limit + 1), False), (b"x" * (limit * 100), False))
+        for body, allowed in cases:
+            fake = mock.Mock(return_value=FakeResponse(body, url=url))
+            with (
+                self.subTest(size=len(body)),
+                mock.patch.object(shared, "MAX_RESPONSE_BYTES", limit),
+                mock.patch.object(urllib.request.OpenerDirector, "open", fake),
+            ):
+                if allowed:
+                    self.assertEqual(shared.open_url(urllib.request.Request(url)), body)
+                    continue
+                with self.assertRaisesRegex(ValueError, "バイトを超えました"):
+                    shared.open_url(urllib.request.Request(url))
+
     def test_opener_uses_handler(self) -> None:
         """open_url は、https 以外へのリダイレクトを止める handler を入れた opener で送る"""
         opened: list[urllib.request.OpenerDirector] = []
@@ -253,6 +364,31 @@ class OpenUrlTest(NetworkFreeTestCase):
         handlers = [type(handler) for handler in getattr(opener, "handlers", [])]
         self.assertIn(shared.HttpsOnlyRedirectHandler, handlers)
         self.assertNotIn(urllib.request.HTTPRedirectHandler, handlers)
+
+
+class SharedModuleTest(NetworkFreeTestCase):
+    def test_same_module_as_scripts(self) -> None:
+        """テストの部品は、スクリプトが import する _vulns と同じもので、差し替えがスクリプトの側にも効く"""
+        self.assertIs(shared, sys.modules[SHARED_MODULE])
+        fake = mock.Mock(return_value=b'{"version": "1.0.0"}')
+        with mock.patch.object(shared, "open_url", fake):
+            self.assertEqual(npm.registry_version("prettier", "1.0.0"), "1.0.0")
+        fake.assert_called_once()
+
+
+class ConfigureOutputTest(NetworkFreeTestCase):
+    def test_ascii_locale(self) -> None:
+        """ロケールが ASCII でも、日本語を UTF-8 で書き、UTF-8 で書けない文字でも落ちない"""
+        run = run_python_code(CONFIGURED_OUTPUT_SCRIPT, [str(SCRIPTS_DIR)], env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_SUCCESS, run.stderr)
+        self.assertEqual(run.stdout, "日本語 \\ud800\n")
+        self.assertEqual(run.stderr, "エラー \\ud800\n")
+
+    def test_ascii_locale_without_configure(self) -> None:
+        """対照: configure_output を呼ばなければ、同じ環境で日本語を書けずに落ちる (環境が ASCII になっている)"""
+        run = run_python_code(UNCONFIGURED_OUTPUT_SCRIPT, [], env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_FAILURE, run.stderr)
+        self.assertIn("UnicodeEncodeError", run.stderr)
 
 
 class GithubOutputTest(NetworkFreeTestCase):

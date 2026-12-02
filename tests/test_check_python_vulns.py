@@ -18,12 +18,14 @@ from typing import Final
 from unittest import mock
 
 from _support import (
+    ASCII_LOCALE_ENV,
     EXIT_FAILURE,
     EXIT_SUCCESS,
     VULNS_SCRIPT,
     FakeResponse,
     NetworkFreeTestCase,
     load_script_module,
+    run_script_main,
 )
 
 MODULE_NAME: Final = "check_python_vulns"
@@ -45,6 +47,24 @@ NO_CVE_VULN: Final = {"id": "PYSEC-2026-9", "summary": "CVE の無い脆弱性"}
 # CVE の別名が 2 つあるもの。辞書順で最初の CVE をキーにする
 TWO_CVE_VULN: Final = {"id": "PSF-2026-2", "aliases": ["CVE-2026-0003", "CVE-2026-0002"], "summary": "2 つの CVE"}
 
+
+# 調べられなかったときの報告の見出し
+FAILURE_HEADING: Final = "## CI の Python の脆弱性を調べられなかった\n"
+# main の、GitHub と OSV の呼び出しを差し替えるコード (run_script_main に渡す)。概要に日本語と単独の surrogate を入れる
+MAIN_FAKES: Final = """
+script.read_min_python = lambda: "3.12.16"
+script.tag_commit_sha = lambda version: version
+script.latest_patch_version = lambda version: version
+script.query_osv = lambda commit: [{"id": "PYSEC-1", "summary": "概要 \\ud800"}]
+"""
+# 調べられなかったときの main を流すコード
+FAILING_MAIN_FAKES: Final = """
+def fail():
+    raise ValueError("版が読めません: '日本語'")
+
+
+script.read_min_python = fail
+"""
 
 vulns = load_script_module(MODULE_NAME, VULNS_SCRIPT)
 
@@ -130,6 +150,11 @@ class ReadVersionTest(NetworkFreeTestCase):
             ('MIN_PYTHON="3.12"\n', "パッチ版"),
             ('MIN_PYTHON="3.12.x"\n', "パッチ版"),
             ('  MIN_PYTHON="3.12.16"\n', "見つかりません"),
+            # 版の後ろの改行 ($ は末尾の改行の前でも一致する)
+            ('MIN_PYTHON="3.12.16\n"\n', "パッチ版"),
+            # 全角の数字と、アラビア・インドの数字 (\\d は re.ASCII が無いと一致し、int() も読める)
+            ('MIN_PYTHON="\uff13.12.16"\n', "パッチ版"),
+            ('MIN_PYTHON="3.12.\u0661\u0666"\n', "パッチ版"),
         )
         project = self.make_project()
         for text, message in cases:
@@ -148,6 +173,9 @@ class ReadVersionTest(NetworkFreeTestCase):
             {"ref": "refs/tags/v3.13.0"},
             {"ref": "refs/tags/v3.1.200"},
             {"ref": "refs/heads/v3.12.99"},
+            # ASCII でない数字と、末尾の改行。リリースのタグとして読まない
+            {"ref": "refs/tags/v3.12.\u0662\u0660"},
+            {"ref": "refs/tags/v3.12.30\n"},
             {},
         ]
         fake = mock.Mock(return_value=json.dumps(refs).encode())
@@ -262,15 +290,41 @@ class MainTest(NetworkFreeTestCase):
         self.assertIn("ここから後を省いた", stdout)
 
     def test_network_error(self) -> None:
-        """通信に失敗したら、終了コード 1 で理由を stderr に書く"""
+        """通信に失敗したら、終了コード 1 で理由を stderr に書き、stdout に Issue の本文にする報告を書く"""
 
         def fail(commit: str) -> list[object]:
             raise urllib.error.URLError("接続できない")
 
         code, stdout, stderr = self.run_main(fail, VERSION)
         self.assertEqual(code, EXIT_FAILURE)
-        self.assertEqual(stdout, "")
+        self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
+        self.assertIn("- &lt;urlopen error 接続できない&gt;\n", stdout)
+        self.assertNotIn("件数", stdout)
         self.assertIn("脆弱性を調べられませんでした", stderr)
+
+    def test_lone_surrogate(self) -> None:
+        """OSV の概要に UTF-8 で書けない文字があっても、落ちずに書く"""
+        osv: dict[str, list[object]] = {VERSION: [{"id": "PYSEC-1", "summary": "a\ud800"}]}
+        code, stdout, _ = self.run_main(osv.__getitem__, VERSION)
+        self.assertEqual(code, EXIT_SUCCESS)
+        self.assertIn("a\ud800", stdout)
+
+
+class LocaleTest(unittest.TestCase):
+    """ロケールが ASCII の環境でも、日本語の報告を UTF-8 で書く (別のプロセスで流す)"""
+
+    def test_report(self) -> None:
+        run = run_script_main(VULNS_SCRIPT, MAIN_FAKES, env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_SUCCESS, run.stderr)
+        self.assertIn("## CI の Python の既知の脆弱性\n", run.stdout)
+        self.assertIn("概要 \\ud800", run.stdout)
+
+    def test_failure(self) -> None:
+        run = run_script_main(VULNS_SCRIPT, FAILING_MAIN_FAKES, env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_FAILURE, run.stderr)
+        self.assertTrue(run.stdout.startswith(FAILURE_HEADING), run.stdout)
+        self.assertIn("版が読めません: '日本語'", run.stdout)
+        self.assertIn("脆弱性を調べられませんでした: 版が読めません: '日本語'", run.stderr)
 
 
 if __name__ == "__main__":
