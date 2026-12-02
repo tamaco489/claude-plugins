@@ -1,0 +1,52 @@
+name: claude-review
+
+# PR に `@claude` とコメントしたときだけ、Claude Code で PR をレビューする。
+# 毎回の PR では動かさない。Claude の利用枠 (Max のサブスク) を、頼んだときだけ使うため
+#
+# - 動かせるのはリポジトリの持ち主 (OWNER) だけ。公開リポジトリで、他人のコメントで利用枠を使われないため
+# - レビューは .claude/agents/ のレビューのエージェント (code-reviewer など) に任せ、ファイルは変えない
+# - 認証は `claude setup-token` で作ったトークンを secrets の CLAUDE_CODE_OAUTH_TOKEN に置く
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    # PR へのコメントで、`@claude` を含み、書いた人が持ち主のときだけ動かす
+    if: |
+      github.event.comment.author_association == 'OWNER' &&
+      contains(github.event.comment.body, '@claude') &&
+      (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # レビューの結果を PR のコメントに書くため
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Claude の GitHub App を入れずに、workflow のトークンでコメントする
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # レビューだけなので、ファイルの変更とコマンドの実行を読み取りに絞る
+          claude_args: |
+            --allowedTools "Read,Glob,Grep,Task,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --disallowedTools "Edit,Write,NotebookEdit"
+            --append-system-prompt "PR のレビューを頼まれたら、CLAUDE.md の「エージェント」に従い、code-reviewer と、変更した言語に合わせて python-reviewer か mod-reviewer に差分をレビューさせ、指摘を日本語でまとめて返す。ファイルは変えない。"
