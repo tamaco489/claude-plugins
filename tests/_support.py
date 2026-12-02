@@ -7,6 +7,7 @@ hook は実際の使われ方と同じく、入力の JSON を標準入力に渡
 ファイル名が test で始まらないので、このファイル自体はテストとして集められない。
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -14,9 +15,12 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
 from typing import Final, NamedTuple
+from unittest import mock
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -57,7 +61,10 @@ AWS_GUARD_HOOK: Final = AWS_GUARD_HOOKS_DIR / "block-aws-changes.py"
 # プラグインの hook の設定
 HOOKS_JSON_PATH: Final = Path("hooks") / "hooks.json"
 
-VULNS_SCRIPT: Final = REPO_ROOT / "scripts" / "check-python-vulns.py"
+# CI の道具の脆弱性を調べるスクリプトと、それらが共有する部品 (_vulns.py) を置いたディレクトリ
+SCRIPTS_DIR: Final = REPO_ROOT / "scripts"
+VULNS_SCRIPT: Final = SCRIPTS_DIR / "check-python-vulns.py"
+NPM_VULNS_SCRIPT: Final = SCRIPTS_DIR / "check-npm-vulns.py"
 
 # プロジェクトのルートを hook に渡す環境変数
 PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
@@ -281,3 +288,59 @@ class ProjectTestCase(unittest.TestCase):
         root = self.make_project()
         self.write_file(root, LABELS_PATH, LABELS_TABLE)
         return root
+
+
+def load_script_module(name: str, script: Path) -> ModuleType:
+    """scripts/ のスクリプトを、モジュールとして読み込む
+
+    ファイル名にハイフンがあり import 文で読めないため、パスから読み込む。
+    スクリプトは同じディレクトリの部品 (_vulns.py) を import するので、直接実行したときと同じく sys.path に足す。
+    """
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    spec = importlib.util.spec_from_file_location(name, script)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"読み込めません: {script}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# FakeResponse が、応答の URL (リダイレクトの後の URL) として返す既定の値
+FAKE_RESPONSE_URL: Final = "https://example.invalid/"
+
+
+class FakeResponse:
+    """OpenerDirector.open が返す応答の代わり。with で使い、read で本文を、geturl で応答の URL を返す"""
+
+    def __init__(self, body: object, url: str = FAKE_RESPONSE_URL) -> None:
+        self.body = json.dumps(body).encode()
+        self.url = url
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.body
+
+    def geturl(self) -> str:
+        return self.url
+
+
+def refuse_network(*args: object, **kwargs: object) -> None:
+    """テストの中で、差し替えていない通信が呼ばれたら失敗にする"""
+    raise AssertionError(f"テストの中で通信しようとしました: {args}")
+
+
+class NetworkFreeTestCase(ProjectTestCase):
+    """通信しないテスト。差し替え忘れで本当に通信しないよう、通信を常に失敗させる
+
+    urlopen も、build_opener で作った opener も、OpenerDirector.open で送るので、そこを差し替える。
+    応答を作るテストも、OpenerDirector.open を差し替える (self を受けない Mock なので、args[0] が要求になる)。
+    """
+
+    def setUp(self) -> None:
+        self.enterContext(mock.patch.object(urllib.request.OpenerDirector, "open", refuse_network))

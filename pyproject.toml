@@ -41,10 +41,6 @@ ignore = [
     "S105",
 ]
 
-[tool.ruff.lint.per-file-ignores]
-# urlopen に変数の URL を渡すだけで出る。このスクリプトが開く URL は、すべて https:// で始まる定数から作る
-"scripts/check-python-vulns.py" = ["S310"]
-
 [tool.mypy]
 python_version = "3.12"
 files = ["plugins", "scripts", "tests"]
