@@ -84,4 +84,4 @@ CI で使う道具 (Claude Code、lint の道具、action) も、このリポジ
 - 例外として、PR のレビューのジョブ (`claude-review.yaml`) だけは Claude の秘密 (`CLAUDE_CODE_OAUTH_TOKEN`) を使う。次の条件をすべて守る
   - `issue_comment` で起動する。workflow は `main` の版で動くので、PR から workflow を書き換えて秘密を取れない
   - 動かせるのは、リポジトリの持ち主 (`author_association` が `OWNER`) のコメントだけにする。公開リポジトリで、他人に利用枠を使われないため
-  - 権限は読み取りとコメントだけにする。ファイルを変えるツール (`Edit`、`Write`) を禁止し、Bash は読み取りのコマンドに絞る
+  - 権限は読み取りとコメントだけにする。ファイルを変えるツール (`Edit`、`Write`) を禁止し、Bash は `gh pr diff` と `gh pr view` だけにする。`git diff` などは `--output=<パス>` でファイルを書けるため、許可しない
