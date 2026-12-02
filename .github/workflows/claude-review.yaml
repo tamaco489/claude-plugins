@@ -8,7 +8,11 @@ name: claude-review
 # - 認証は `claude setup-token` で作ったトークンを secrets の CLAUDE_CODE_OAUTH_TOKEN に置く
 
 # issue_comment だけで起動する。workflow が main の版で動き、PR から workflow を書き換えて秘密を取れないため
-# (pull_request_review_comment では PR の版が動く)
+# (pull_request_review_comment では PR の版の workflow が動く。fork の PR には秘密が渡らないが、
+#  同じリポジトリの枝の PR では、PR の版の workflow が秘密つきで動く)
+#
+# fork の PR では動かない。action は allow_fork_prs を付けない限り fork の PR を拒む。
+# PR の版の CLAUDE.md と .claude/ (エージェントの定義) は、action が base の版に戻してから Claude に渡す
 on:
   issue_comment:
     types: [created]
@@ -23,7 +27,8 @@ jobs:
       github.event.comment.author_association == 'OWNER' &&
       contains(github.event.comment.body, '@claude') &&
       github.event.issue.pull_request
-    # ジョブの下に置き、if で外れたコメントが同じ PR の実行を取り消さないようにする
+    # ジョブの下に置き、if で外れたコメントが同じ PR の実行を取り消さないようにする。
+    # 実行中のものは取り消さない。待ちは最新の 1 件だけ残る (古い待ちは取り消される)
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.issue.number }}
       cancel-in-progress: false

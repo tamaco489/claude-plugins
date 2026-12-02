@@ -41,7 +41,8 @@ git config core.hooksPath .githooks
 PR の会話のタブに `@claude` を含むコメントを書くと、Claude Code が PR をレビューし、結果をコメントで返す (`.github/workflows/claude-review.yaml`)。
 
 - 動かせるのは、リポジトリの持ち主のコメントだけ
-- 差分の行へのレビューコメントでは動かない。そのイベントでは PR の版の workflow が秘密つきで動くため (`code/security.md`)
+- 差分の行へのレビューコメントでは動かない。そのイベント (`pull_request_review_comment`) では PR の版の workflow が動き、同じリポジトリの枝の PR では秘密も渡るため (fork の PR には秘密が渡らない。`code/security.md`)
+- fork の PR では動かない (action が拒む)
 - レビューは `code-reviewer` と、言語に合わせて `python-reviewer` か `mod-reviewer` が行う。ファイルは変えない
 - CI では、許可の一覧に無いものは拒否される (`code/security.md` の「CI の道具」)。そのため、手元のレビューと次が違う
   - 差分は `git diff main...HEAD` ではなく `gh pr diff` で読む

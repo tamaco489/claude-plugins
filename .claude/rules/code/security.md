@@ -82,7 +82,9 @@ CI で使う道具 (Claude Code、lint の道具、action) も、このリポジ
 - `actions/checkout` には `persist-credentials: false` を付ける
 - `pull_request_target` を使わない。検査のジョブに秘密を渡さない
 - 例外として、PR のレビューのジョブ (`claude-review.yaml`) だけは Claude の秘密 (`CLAUDE_CODE_OAUTH_TOKEN`) を使う。次の条件をすべて守る
-  - `issue_comment` で起動する。workflow は `main` の版で動くので、PR から workflow を書き換えて秘密を取れない
+  - `issue_comment` で起動する。workflow は `main` の版で動くので、PR から workflow を書き換えて秘密を取れない。`pull_request_review_comment` では PR の版の workflow が動く。fork の PR には秘密が渡らないが、同じリポジトリの枝の PR では秘密つきで動く
+  - fork の PR では動かさない。claude-code-action に `allow_fork_prs` を付けない (付けなければ、action が fork の PR を拒む)
+  - 限界: PR の版の `CLAUDE.md` と `.claude/` は action が base の版に戻すが、ほかのファイル (コード、README) は PR の版のまま Claude が読む。そこに書かれた指示 (プロンプトインジェクション) で、下の範囲のことが起こりうる
   - 動かせるのは、リポジトリの持ち主 (`author_association` が `OWNER`) のコメントだけにする。公開リポジトリで、他人に利用枠を使われないため
   - ジョブの権限は `contents: read`、`pull-requests: read`、`issues: write` (結果のコメント) だけにする
   - ツールは読み取りだけにする。許可の一覧 (`--allowedTools`) は `Read`・`Glob`・`Grep`・`Task` と、Bash の `gh pr diff`・`gh pr view` だけにする
