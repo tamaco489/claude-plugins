@@ -40,10 +40,12 @@ from pathlib import Path
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from _vulns import (
+    FETCH_ERRORS,
     OsvVulnerability,
     Vulnerability,
     alias_lines,
     configure_output,
+    failure_log_line,
     failure_report,
     fit_issue_body,
     group_by_cve,
@@ -229,9 +231,8 @@ def main() -> int:
         current = find_vulnerabilities(version)
         latest_version = latest_patch_version(version)
         latest = current if latest_version == version else find_vulnerabilities(latest_version)
-    except (OSError, ValueError, urllib.error.URLError) as error:
-        # HTTPError と URLError は OSError の派生だが、意図が分かるように並べて書く
-        print(f"脆弱性を調べられませんでした: {error}", file=sys.stderr)
+    except FETCH_ERRORS as error:
+        print(failure_log_line(error), file=sys.stderr)
         sys.stdout.write(failure_report(FAILURE_TITLE, error))
         return EXIT_FAILURE
 

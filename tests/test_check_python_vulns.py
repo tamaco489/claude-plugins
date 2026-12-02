@@ -21,9 +21,11 @@ from _support import (
     ASCII_LOCALE_ENV,
     EXIT_FAILURE,
     EXIT_SUCCESS,
+    TRUNCATED_REASON,
     VULNS_SCRIPT,
     FakeResponse,
     NetworkFreeTestCase,
+    TruncatedResponse,
     load_script_module,
     run_script_main,
 )
@@ -302,6 +304,18 @@ class MainTest(NetworkFreeTestCase):
         self.assertNotIn("件数", stdout)
         self.assertIn("脆弱性を調べられませんでした", stderr)
 
+    def test_incomplete_read(self) -> None:
+        """OSV の応答が途中で切れても (IncompleteRead)、トレースバックで落ちずに報告を書く"""
+        # 差し替える前の、OSV に問い合わせる関数 (通信は OpenerDirector.open の差し替えで止める)
+        query_osv = vulns.query_osv
+        fake = mock.Mock(return_value=TruncatedResponse())
+        with mock.patch.object(urllib.request.OpenerDirector, "open", fake):
+            code, stdout, stderr = self.run_main(query_osv, VERSION)
+        self.assertEqual(code, EXIT_FAILURE)
+        self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
+        self.assertIn(f"- {TRUNCATED_REASON}\n", stdout)
+        self.assertEqual(stderr, f"脆弱性を調べられませんでした: IncompleteRead: {TRUNCATED_REASON!r}\n")
+
     def test_lone_surrogate(self) -> None:
         """OSV の概要に UTF-8 で書けない文字があっても、落ちずに書く"""
         osv: dict[str, list[object]] = {VERSION: [{"id": "PYSEC-1", "summary": "a\ud800"}]}
@@ -324,7 +338,7 @@ class LocaleTest(unittest.TestCase):
         self.assertEqual(run.returncode, EXIT_FAILURE, run.stderr)
         self.assertTrue(run.stdout.startswith(FAILURE_HEADING), run.stdout)
         self.assertIn("版が読めません: '日本語'", run.stdout)
-        self.assertIn("脆弱性を調べられませんでした: 版が読めません: '日本語'", run.stderr)
+        self.assertIn("""脆弱性を調べられませんでした: ValueError: "版が読めません: '日本語'"\n""", run.stderr)
 
 
 if __name__ == "__main__":
