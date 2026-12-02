@@ -4,7 +4,8 @@
     "includes": [
       "plugins/**/*.ts",
       "plugins/**/*.tsx",
-      "!plugins/*/.claude-plugin/types"
+      "!plugins/*/.claude-plugin/types",
+      "!!**/.claude/worktrees"
     ]
   },
   "formatter": { "enabled": false },

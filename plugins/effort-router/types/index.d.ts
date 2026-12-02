@@ -60,7 +60,26 @@ export interface CarriedLevel {
 export interface CurrentTurn {
   readonly turnId: string;
   readonly decision: Decision;
+  /**
+   * このターンの最初のステップのエフォートを、セッションのエフォートとして読むか。
+   * スラッシュコマンドのターン (スキルの frontmatter の effort で動きうる) と、
+   * どのプロンプトとも結び付かないターンでは読まない
+   */
+  readonly observesEffort: boolean;
 }
+
+/** セッションのエフォート (turn.step の e.effort と同じ形) */
+export type SessionEffortValue =
+  "low" | "medium" | "high" | "xhigh" | "max" | number;
+
+/**
+ * メインのループのターンの最初のステップで見た、セッションのエフォート。
+ * seen が false なら、まだ見ていない (セッションの最初と、/effort で変えた直後)。
+ * effort が null なら、エフォートが無い (エフォートを取らないモデルなど)
+ */
+export type ObservedEffort =
+  | { readonly seen: false }
+  | { readonly seen: true; readonly effort: SessionEffortValue | null };
 
 declare module "claude-code" {
   interface PluginState {
@@ -69,6 +88,7 @@ declare module "claude-code" {
       pending: Shaped<readonly PendingPlan[]>;
       turn: Shaped<CurrentTurn | null>;
       carried: Shaped<CarriedLevel | null>;
+      session: Shaped<ObservedEffort>;
     };
   }
 }

@@ -339,6 +339,7 @@ def main() -> int:
 - **ruff format は、Markdown の中の Python のコード例 (言語を `python` と書いたコードブロック) も整形の対象にする。** 規約やドキュメントにコード例を書いたときも、同じ検査を通す
 - コンパイルと実行権限の検査は、git が知っているファイル (`git ls-files`) だけを見る。新しく作ったファイルは、`git add` してから流す
 - ruff のルールを外す (`ignore`) のは、誤検知だと確かめたものだけにする。`pyproject.toml` に、ルールごとの理由をコメントで書く
+- ruff は `.claude/worktrees` を読まない (`pyproject.toml` の `extend-exclude`)。git worktree の中の作業途中のコードで、手元の検査と pre-commit が失敗するため
 - `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く (`common.md` の「決まりを外すとき」)
 - **ruff と mypy の版は `scripts/check-python.sh` の先頭だけで持つ。** 版は Renovate が上げる。手で上げるときも、そこだけを変える (`github/dependencies.md`)
 

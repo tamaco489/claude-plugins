@@ -230,3 +230,4 @@ TypeScript の書き方は、`scripts/check-mods.sh` の中の次の 2 つで確
 - Biome で止められないもの (型アサーション `as`、マジック文字列、`Object.assign` に外の値を混ぜる、`new RegExp` に外の値を渡す) は、レビュー (`mod-reviewer`、`code-reviewer`) で見る
 - 指摘を `// biome-ignore` で黙らせるときは、理由を同じコメントに書く (`common.md` の「決まりを外すとき」)
 - `tsc` で厳しさのオプションを足した検査 (`noUnusedLocals` など) は、型の宣言が置かれる手元でだけ流せる。プラグインの `tsconfig.json` に書いておき、エディタで見る
+- `biome.json` の `files.includes` で、`.claude/worktrees` を `!!` で読み飛ばす。git worktree の中の `biome.json` を、Biome が入れ子の設定と読んで止まるため
