@@ -1,0 +1,17 @@
+{
+  "$comment": "mod ごとに、使ってよい $ の能力の一覧。scripts/check-mods.sh が claude plugin validate --json の uses と照らし合わせ、一覧の外を使っていたら失敗にする。能力を足すときは、プラグインの README の「使う能力」と同じ PR で変える (.claude/rules/code/mod.md の「使う能力」)",
+  "effort-router": {
+    "calls": [
+      "clock.now",
+      "model.complete",
+      "session.messages",
+      "state.get",
+      "state.set",
+      "ui.log"
+    ],
+    "events": ["prompt.submit", "turn.start", "turn.step", "ui.render"],
+    "env": [],
+    "hosts": [],
+    "registers": []
+  }
+}

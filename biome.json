@@ -1,0 +1,51 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "files": {
+    "includes": [
+      "plugins/**/*.ts",
+      "plugins/**/*.tsx",
+      "!plugins/*/.claude-plugin/types"
+    ]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noUselessElse": "error",
+        "noMagicNumbers": "error",
+        "noNonNullAssertion": "error",
+        "useConst": "error",
+        "useNamingConvention": {
+          "level": "error",
+          "options": {
+            "conventions": [
+              {
+                "selector": { "kind": "objectLiteralProperty" },
+                "formats": ["camelCase", "snake_case"]
+              }
+            ]
+          }
+        }
+      },
+      "suspicious": {
+        "noExplicitAny": "error"
+      },
+      "security": {
+        "noGlobalEval": "error"
+      },
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": { "maxAllowedComplexity": 15 }
+        }
+      },
+      "nursery": {
+        "noFloatingPromises": "error",
+        "noImpliedEval": "error",
+        "noExcessiveNestedBlocks": { "level": "error", "options": { "max": 3 } }
+      }
+    }
+  }
+}

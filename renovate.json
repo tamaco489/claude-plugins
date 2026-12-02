@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "customManagers:biomeVersions"],
   "assignees": ["tamaco489"],
   "semanticCommits": "disabled",
   "commitMessagePrefix": "ci:",
@@ -10,18 +10,18 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "scripts/check-python.sh の、# renovate: の注釈を付けた版の変数 (ruff、mypy、Python)",
-      "managerFilePatterns": ["/^scripts/check-python\\.sh$/"],
+      "description": "scripts/*.sh の、# renovate: の注釈を付けた版の変数 (ruff、mypy、Python、Biome、prettier)。scripts/check-npm-vulns.py と同じ範囲・同じ形を読む",
+      "managerFilePatterns": ["/^scripts/[^/]+\\.sh$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n[A-Z_]+=\"(?<currentValue>[^\"]+)\""
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n\\s*[A-Z][A-Z0-9_]*=\"(?<currentValue>[^\"]+)\""
       ]
     },
     {
       "customType": "regex",
-      "description": ".github/workflows/ci-mods.yaml の、# renovate: の注釈を付けた版の変数 (Claude Code)",
-      "managerFilePatterns": ["/^\\.github/workflows/ci-mods\\.yaml$/"],
+      "description": ".github/workflows/ の、# renovate: の注釈を付けた版の変数 (Claude Code)。scripts/check-npm-vulns.py と同じ範囲・同じ形を読む",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z_]+: (?<currentValue>\\S+)"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n\\s*[A-Z][A-Z0-9_]*: (?<currentValue>\\S+)"
       ]
     }
   ],
@@ -36,6 +36,12 @@
       "matchDatasources": ["python-version"],
       "matchDepNames": ["python"],
       "allowedVersions": "/^3\\.12\\.\\d+$/"
+    },
+    {
+      "description": "CI の npm の道具 (Claude Code、Biome、prettier) は、自動でマージせず、公開から 3 日待ってから上げる。install のスクリプトを持ちうること、pre-commit で開発者の手元でも npx で実行されること、ci-mods が必須の検査ではないことのため",
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "3 days",
+      "automerge": false
     }
   ]
 }

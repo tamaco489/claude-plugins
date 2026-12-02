@@ -43,7 +43,7 @@ plugins/<名前>/
   - 入口 (`register`) は、イベントをつなぎ、`$` を呼び、本体の関数を呼ぶだけにする
   - 表示用の値の組み立て、状態の移り変わり (次のエフォートを決める、など) も本体の関数にする
   - イベントごとの処理が長くなったら、名前の付いた関数に分ける
-- 同じプラグインのファイルは `import ... from './policy.ts'` のように拡張子まで書く。`claude plugin validate` は拡張子についての警告 (TS5097) を出すが、読み込みには影響しない
+- 同じプラグインのファイルは、拡張子を書かずに import する (`import ... from './policy'`)。Claude Code は拡張子を補って探す。`.ts` まで書くと、`claude plugin validate` が型のエラー (TS5097) を出し、検査が失敗する
 - `.claude-plugin/types/` は、Claude Code が mod を読み込んだときに型の宣言を置く場所。版ごとに変わるので、git には入れない (`.gitignore`)
   - clone したばかりのときは無いので、エディタが `claude-code` や `claude-code/testing` を見つけられない。対話のセッションで 1 回読み込むと置かれる (`claude --plugin-dir plugins/<名前>`)
   - `claude -p` では置かれない。`claude plugin validate` と `claude plugin test` は、この型が無くても動く
@@ -143,7 +143,8 @@ plugins/<名前>/
 
 - **mod はサンドボックスに入っていない。** `$` を通して、ファイル、プロセス、通信、秘密 (環境変数、設定) を、利用者の権限で使える。呼び出しに利用者への許可は出ない
 - **使う `$` の能力は最小にする。** プラグインの README に、使う能力と、送るデータ・送り先・費用を書く
-- 新しい能力を使うときは、README を同じ PR で変える
+- **使ってよい能力の一覧を `scripts/mod-capabilities.json` に、mod ごとに書く。** `scripts/check-mods.sh` が、`claude plugin validate --json` の `uses` (`calls`、`events`、`env`、`hosts`、`registers`) と照らし合わせ、一覧の外を使っていたら失敗にする。ほかのプラグインの `$.state` を読み書きしていても、validate の出力に知らないキーが出ても (形が変わったとして) 失敗にする
+- 新しい能力を使うときは、一覧と README の「使う能力」を同じ PR で変える。レビューで、その能力が本当に要るかを見る
 - `claude plugin validate` の `calls:` の行に、使っている能力が出る。審査の手がかりになるが、安全の境界ではない
 
 ## 性能
@@ -169,18 +170,23 @@ plugins/<名前>/
 
 ## 検査
 
-`scripts/check-mods.sh` が、`plugins/*/hooks/hooks.json` に `modules` を書いたプラグインを検査する。
+`scripts/check-mods.sh` が、`plugins/` の `.ts`・`.tsx` と、`plugins/*/hooks/hooks.json` に `modules` を書いたプラグインを検査する。TypeScript の書き方の検査 (Biome、prettier) は `typescript.md` の「静的検査」にある。
 
-| 検査                     | 確かめること                                  |
-| ------------------------ | --------------------------------------------- |
-| `claude plugin validate` | マニフェスト、`userConfig`、hooks module の型 |
-| `claude plugin test`     | `tests/` の回帰テスト                         |
+| 検査                     | 確かめること                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| biome lint               | TypeScript の書き方 (`typescript.md`)                                                             |
+| prettier                 | 整形                                                                                              |
+| `claude plugin validate` | マニフェスト、`userConfig`、hooks module の型。警告として出る型のエラー (`error TS`) も失敗にする |
+| 使う能力                 | `validate --json` の `uses` が `scripts/mod-capabilities.json` の一覧の中にあるか                 |
+| `claude plugin test`     | `tests/` の回帰テスト                                                                             |
 
-| 場面                   | 呼び出し元                                            |
-| ---------------------- | ----------------------------------------------------- |
-| 手元で流す             | `scripts/check-mods.sh` を直接実行                    |
-| `git commit` の前      | `.githooks/pre-commit` (`.ts`・`.tsx` などを含むとき) |
-| PR と `main` への push | CI (`.github/workflows/ci-mods.yaml`)                 |
+| 場面                   | 呼び出し元                                                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| 手元で流す             | `scripts/check-mods.sh` を直接実行 (`claude`、`npx`、`jq` が要る)                         |
+| `git commit` の前      | `.githooks/pre-commit` (`.ts`・`.tsx`、`hooks.json`、`plugin.json`、検査の設定を含むとき) |
+| PR と `main` への push | CI (`.github/workflows/ci-mods.yaml`)                                                     |
 
+- 1 つが失敗しても残りを流し、最後に失敗したものをまとめて表示する
+- **`claude plugin validate` は、型のエラーを警告として出すだけで、終了コードは 0 のまま。** そのため `check-mods.sh` が `--json` の出力から `error TS` を拾って失敗にする。表示の文言 (`error TS<番号>`) は版で変わりうるので、Claude Code の版を上げるときに確かめる
+- validate は、プラグインの `tsconfig.json` を読まない (エンジンの strict の設定で検査する)。`tsconfig.json` は手元のエディタと `tsc` のためのもの
 - CI で使う Claude Code の版は `ci-mods.yaml` の `CLAUDE_CODE_VERSION` で固定する。mod の API は版で変わるため。版は Renovate が上げる (`github/dependencies.md`)
-- **`claude plugin validate` は、型のエラーを警告として出すだけで、失敗しない。** 今の検査では型の誤りを見逃すので、validate の出力の `error TS` を自分で確かめる
