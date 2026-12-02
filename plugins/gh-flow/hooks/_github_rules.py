@@ -585,6 +585,9 @@ GIT_COMMAND: Final = "git"
 GIT_CURRENT_BRANCH_ARGS: Final = ("rev-parse", "--abbrev-ref", "HEAD")
 # git の応答を待つ上限 (秒)。hook は Bash を実行するたびに動くので、長く待たせない
 GIT_TIMEOUT_SECONDS: Final = 5
+# git の出力の文字コード。ロケールに頼らず UTF-8 で読み、正しくないバイトは surrogate にして落ちないようにする
+GIT_OUTPUT_ENCODING: Final = "utf-8"
+GIT_OUTPUT_ERRORS: Final = "surrogateescape"
 
 
 def current_branch() -> str:
@@ -602,7 +605,8 @@ def current_branch() -> str:
         out = subprocess.run(
             [git, *GIT_CURRENT_BRANCH_ARGS],
             capture_output=True,
-            text=True,
+            encoding=GIT_OUTPUT_ENCODING,
+            errors=GIT_OUTPUT_ERRORS,
             timeout=GIT_TIMEOUT_SECONDS,
             # 失敗は例外にせず、下の returncode で見る
             check=False,

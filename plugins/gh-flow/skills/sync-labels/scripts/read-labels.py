@@ -43,7 +43,7 @@ def main() -> int:
     labels = [label._replace(description=label.description.replace(BACKTICK, "")) for label in read_labels(path)]
     too_long = next((label for label in labels if len(label.description) > MAX_DESCRIPTION), None)
     if too_long is not None:
-        print(f"説明が {MAX_DESCRIPTION} 文字を超えています: {too_long.name}", file=sys.stderr)
+        print(f"説明が {MAX_DESCRIPTION} 文字を超えています: {too_long.name!r}", file=sys.stderr)
         return EXIT_FAILURE
 
     if not labels:
