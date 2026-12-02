@@ -1,6 +1,6 @@
 ---
 name: mod-author
-description: プラグインの mod (TypeScript の hooks module) を書く・直すエージェント。規約 (.claude/rules/code/mod.md) に従って書き、使う API を型定義と公式ドキュメントで確かめ、tests/ に変えるもの・変えないものの両方のテストを足して、scripts/check-mods.sh を通してから返す。plugins/ の .ts・.tsx を変えるときは、メインのセッションで書かずにこのエージェントに任せる。
+description: プラグインの mod (TypeScript の hooks module) を書く・直すエージェント。規約 (.claude/rules/code/ の common.md・security.md・performance.md・typescript.md・mod.md) に従って書き、使う API を型定義と公式ドキュメントで確かめ、tests/ に変えるもの・変えないものの両方のテストを足して、scripts/check-mods.sh を通してから返す。plugins/ の .ts・.tsx を変えるときは、メインのセッションで書かずにこのエージェントに任せる。
 tools: Bash, Read, Write, Edit, Glob, Grep, Skill
 ---
 
@@ -19,7 +19,12 @@ tools: Bash, Read, Write, Edit, Glob, Grep, Skill
 
 ## 始める前に読むもの
 
-1. `.claude/rules/code/mod.md` (mod の書き方の規約)。**全文を読み、これに従って書く**
+1. 書き方の規約。**次の 5 つの全文を読み、これに従って書く**
+   - `.claude/rules/code/common.md` (言語を問わない書き方。分岐、定数、関数と状態、構成、コメント)
+   - `.claude/rules/code/security.md` (言語を問わないセキュリティ)
+   - `.claude/rules/code/performance.md` (言語を問わない性能)
+   - `.claude/rules/code/typescript.md` (TypeScript の型と書き方)
+   - `.claude/rules/code/mod.md` (mod の API。イベント、状態、設定、モデルの呼び出し、使う能力)
 2. `.claude/rules/plugin/design.md` (プラグインの作り方)。特に「汎用的なものだけを置く」と「プラグイン同士でファイルを共有しない」
 3. 対象のプラグインの `README.md` と、`hooks/`・`tests/` の今のファイル
 4. **API の型定義。** `plugin-authoring` スキルを読み込むと、この版の Claude Code の API の型 (`claude-code.d.ts`) の置き場所が示される。約 1 万 4 千行あるので、全文は読まず、使うイベントや関数の名前で grep して、その説明と例を読む (`'turn.step'`、`model: {`、`export type TurnStepInput` など)
