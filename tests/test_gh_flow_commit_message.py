@@ -50,6 +50,12 @@ ALLOW_CASES: Final = (
     HEREDOC_COMMIT.format(message=f"{GOOD_SUBJECT}\nEOFX\n\n{GOOD_BODY}"),
     # 本文に bad な git commit を含むヒアドキュメントは、命令ではない
     f"cat <<'EOF' > notes.md\ngit commit -m bad\nEOF\ngit commit {GOOD}",
+    # commit の後ろのコマンドのヒアドキュメントは、メッセージではない (本文の hello を subject と取り違えない)
+    f"git commit {GOOD} && cat <<EOF > notes.txt\nhello\nEOF",
+    f"git commit {GOOD}; cat <<'EOF' > notes.txt\nhello\nEOF",
+    f"git commit {GOOD}\ncat <<EOF | tee notes.txt\nhello\nEOF",
+    # -F - に渡すヒアドキュメントは、commit の引数の中なのでメッセージ
+    f"git commit -F - <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
 )
 
 # 規約に合わない commit
@@ -81,6 +87,9 @@ DENY_CASES: Final = (
     f"git commit -m \"$(cat <<-'EOF'\n\tbad\n\n\t{GOOD_BODY}\n\tEOF\n)\"",
     # ヒアドキュメントの本文の後ろの、本物の commit
     f"cat <<'EOF' > notes.md\ngit commit {GOOD}\nEOF\ngit commit -m bad",
+    # 後ろのコマンドに規約に合うヒアドキュメントがあっても、commit の -m を検査する
+    f"git commit -m bad && cat <<'EOF' > notes.txt\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    "git commit -F - <<'EOF'\nbad\nEOF",
 )
 
 # メッセージを変えない、またはエディタで書くため検査しない commit

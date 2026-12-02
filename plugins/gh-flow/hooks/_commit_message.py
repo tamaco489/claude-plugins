@@ -251,12 +251,20 @@ def skips_check(args: list[str]) -> bool:
     return AMEND_OPTION in names and MESSAGE_SOURCE_OPTIONS.isdisjoint(names)
 
 
+def heredoc_in_args(args: list[str]) -> bool:
+    """commit の引数 (区切りより手前) に、ヒアドキュメントの開始があるかを返す"""
+    return any(HEREDOC_PLACEHOLDER in arg for arg in args)
+
+
 def extract_message(command: str, commit_pos: int, args: list[str]) -> str | None:
     """git commit の -m / --message に渡された文字列を取り出す"""
-    # heredoc 形式 (git commit -m "$(cat <<'EOF' ... EOF)")
-    # 1 つのコマンドに複数のヒアドキュメントがある場合に備え、git commit より後のものを使う
-    for heredoc in find_heredocs(command):
-        if heredoc.operator[0] > commit_pos:
+    # heredoc 形式 (git commit -m "$(cat <<'EOF' ... EOF)"、git commit -F - <<'EOF')
+    # ヒアドキュメントは、開始が commit の引数の中にあるときだけ使う。`git commit -m x && cat <<EOF > f` の
+    # 後ろのコマンドの本文を、メッセージと取り違えないため。
+    # 引数の中の開始は、git commit より後で最初のヒアドキュメント (strip_heredocs が開始を印に置き換える順)
+    if heredoc_in_args(args):
+        heredoc = next((heredoc for heredoc in find_heredocs(command) if heredoc.operator[0] > commit_pos), None)
+        if heredoc is not None:
             body_start, body_end = heredoc.body
             return command[body_start:body_end]
 
