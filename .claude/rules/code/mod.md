@@ -22,7 +22,9 @@ plugins/<名前>/
 
 - **入口は小さくし、判定の本体は `$` を使わない関数にする。** 本体だけをテストで直接呼べるようにするため (Python の hook の「入口と本体を分ける」と同じ考え)
 - 同じプラグインのファイルは `import ... from './policy.ts'` のように拡張子まで書く。`claude plugin validate` は拡張子についての警告 (TS5097) を出すが、読み込みには影響しない
-- `.claude-plugin/types/` は、Claude Code が mod を読み込んだときに型の宣言を置く場所。git には入れない (`.gitignore`)
+- `.claude-plugin/types/` は、Claude Code が mod を読み込んだときに型の宣言を置く場所。版ごとに変わるので、git には入れない (`.gitignore`)
+  - clone したばかりのときは無いので、エディタが `claude-code` や `claude-code/testing` を見つけられない。対話のセッションで 1 回読み込むと置かれる (`claude --plugin-dir plugins/<名前>`)
+  - `claude -p` では置かれない。`claude plugin validate` と `claude plugin test` は、この型が無くても動く
 - API の型と説明は、`plugin-authoring` スキルを読み込むと書き出される `claude-code.d.ts` にある。使う関数やイベントは、そこで確かめてから書く
 
 ## 書き方
@@ -37,6 +39,7 @@ plugins/<名前>/
 ## テスト
 
 - 判定の本体は `tests/*.test.ts` で確かめる (`import { describe, expect, test } from 'claude-code/testing'`)
+- **テストは、リポジトリ直下の `tests/` ではなく、プラグインの中の `tests/` に置く。** `claude plugin test` は、プラグインのフォルダの中の `*.test.ts` だけを流し、そのフォルダからプラグインを読み込むため。Python のテストが直下にあるのは、hook を別のプロセスで起動し、共有の部品 (`tests/_support.py`) を使う作りだから
 - Python の hook と同じく、変えるものと変えないものの両方、誤検知しやすい入力、壊れた設定を試す
 - 足したテストが不具合を見つけられるかを、コードを一時的に壊して確かめる
 
