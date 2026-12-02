@@ -17,6 +17,14 @@
 - 開発中のプラグインが自分の編集を止めると、壊れたときに直せなくなる
 - 動作を試すときは、`--plugin-dir` で一時的に読み込む (`plugin/testing.md`)
 
+### 例外: effort-router
+
+effort-router だけは、個人の設定 (`.claude/settings.local.json`。git の対象外) で有効にしてよい。
+
+- 作業を止める hook を持たない (エフォートを書き換え、ステータスラインに表示するだけ)。このリポジトリの規約と合わずに編集を止める、ということが起きない
+- 判定に失敗したときは何も変えないので、壊れても編集は続けられる
+- 入れるときは `claude plugin install effort-router@tamaco489 --scope local` を使う。`.claude/settings.json` (共有の設定) の `false` は変えない
+
 ## 構成
 
 - プラグインは 1 つの関心に 1 つにし、`plugins/<名前>/` に置く
