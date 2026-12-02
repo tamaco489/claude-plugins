@@ -23,4 +23,5 @@
 - 追加したら、`.claude-plugin/marketplace.json` と、`docs/README.md`・`docs/README.ja.md` のプラグインの表に足す
 - **プラグイン同士でファイルを共有しない。** インストール時はプラグイン単位でキャッシュにコピーされ、`../` で外を参照できないため
 - hooks とスキルのスクリプトを Python で書くときは `code/python.md` に従う
+- mod (TypeScript の hooks module) を書くときは `code/mod.md` に従う
 - プラグインの README (`plugins/<名前>/README.md`) は日本語だけで書く

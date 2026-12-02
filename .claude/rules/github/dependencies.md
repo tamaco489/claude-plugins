@@ -12,8 +12,9 @@ CI で使う道具の版は Renovate が自動で上げ、CI の Python の既�
 | `actions/checkout`、`astral-sh/setup-uv` | `.github/workflows/*.yaml`                                  | SHA で固定し、版を行末のコメントに書く |
 | ruff、mypy                               | `scripts/check-python.sh` の `RUFF_VERSION`、`MYPY_VERSION` | 直前の行に `# renovate:` の注釈        |
 | CI の Python                             | `scripts/check-python.sh` の `MIN_PYTHON`                   | 直前の行に `# renovate:` の注釈        |
+| CI の Claude Code (mod の検査)           | `.github/workflows/ci-mods.yaml` の `CLAUDE_CODE_VERSION`   | 直前の行に `# renovate:` の注釈        |
 
-- `scripts/check-python.sh` の版は、Renovate の customManagers (regex) で読む。**版の変数を足すときは、直前の行に `# renovate: datasource=<datasource> depName=<名前>` を書く。** 注釈が無い変数は上げられない
+- `scripts/check-python.sh` と `ci-mods.yaml` の版は、Renovate の customManagers (regex) で読む。**版の変数を足すときは、直前の行に `# renovate: datasource=<datasource> depName=<名前>` を書く。** 注釈が無い変数は上げられない
 - **Python は 3.12 系のパッチ版だけを上げる** (`allowedVersions`)。3.12 は「利用者の環境で動く最低の版」(`code/python.md`) で、上げるものではない
 - action を足すときも、SHA で固定し、行末に `# v<版>` を書く。版のコメントが無い SHA は、Renovate が上げない
 
