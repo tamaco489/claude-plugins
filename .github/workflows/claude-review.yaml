@@ -7,18 +7,14 @@ name: claude-review
 # - レビューは .claude/agents/ のレビューのエージェント (code-reviewer など) に任せ、ファイルは変えない
 # - 認証は `claude setup-token` で作ったトークンを secrets の CLAUDE_CODE_OAUTH_TOKEN に置く
 
+# issue_comment だけで起動する。workflow が main の版で動き、PR から workflow を書き換えて秘密を取れないため
+# (pull_request_review_comment では PR の版が動く)
 on:
   issue_comment:
-    types: [created]
-  pull_request_review_comment:
     types: [created]
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
 
 jobs:
   review:
@@ -26,7 +22,11 @@ jobs:
     if: |
       github.event.comment.author_association == 'OWNER' &&
       contains(github.event.comment.body, '@claude') &&
-      (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request)
+      github.event.issue.pull_request
+    # ジョブの下に置き、if で外れたコメントが同じ PR の実行を取り消さないようにする
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -46,7 +46,8 @@ jobs:
           # Claude の GitHub App を入れずに、workflow のトークンでコメントする
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # レビューだけなので、ファイルの変更とコマンドの実行を読み取りに絞る
+          # git diff・log・show は --output=<パス> でファイルを書けるため許可しない
           claude_args: |
-            --allowedTools "Read,Glob,Grep,Task,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --allowedTools "Read,Glob,Grep,Task,Bash(gh pr diff:*),Bash(gh pr view:*)"
             --disallowedTools "Edit,Write,NotebookEdit"
             --append-system-prompt "PR のレビューを頼まれたら、CLAUDE.md の「エージェント」に従い、code-reviewer と、変更した言語に合わせて python-reviewer か mod-reviewer に差分をレビューさせ、指摘を日本語でまとめて返す。ファイルは変えない。"
