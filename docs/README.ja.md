@@ -23,7 +23,7 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。
 
 例えば gh-flow だけを使う場合は `/plugin install gh-flow@tamaco489` を実行する。
 
-プロジェクトで固定する場合は、そのプロジェクトの `.claude/settings.json` に書く。`enabledPlugins` には使うプラグインだけを書く (例は両方を使う場合)。
+プロジェクトで固定する場合は、そのプロジェクトの `.claude/settings.json` に書く。`enabledPlugins` には使うプラグインだけを書く (例はすべてを使う場合)。
 
 ```json
 {
@@ -37,7 +37,8 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。
   },
   "enabledPlugins": {
     "gh-flow@tamaco489": true,
-    "aws-guard@tamaco489": true
+    "aws-guard@tamaco489": true,
+    "effort-router@tamaco489": true
   }
 }
 ```

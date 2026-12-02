@@ -25,7 +25,7 @@ After adding the marketplace, install **only the plugins you use**. The plugins 
 
 For example, to use only gh-flow, run `/plugin install gh-flow@tamaco489`.
 
-To pin them in a project, add the following to that project's `.claude/settings.json`. List only the plugins you use in `enabledPlugins` (the example enables both).
+To pin them in a project, add the following to that project's `.claude/settings.json`. List only the plugins you use in `enabledPlugins` (the example enables all of them).
 
 ```json
 {
@@ -39,7 +39,8 @@ To pin them in a project, add the following to that project's `.claude/settings.
   },
   "enabledPlugins": {
     "gh-flow@tamaco489": true,
-    "aws-guard@tamaco489": true
+    "aws-guard@tamaco489": true,
+    "effort-router@tamaco489": true
   }
 }
 ```
