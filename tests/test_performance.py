@@ -63,6 +63,8 @@ SLOW_COMMANDS: Final = {
     # commit の後ろのコマンドに、ヒアドキュメントが続く (commit の引数の中かを、ヒアドキュメントごとに調べ直さない)
     "heredocs after git commit": "git commit -m bad && " + "cat <<EOF > f\nhello\nEOF\n" * REPEAT,
     "heredoc placeholders in git commit": "git commit -m bad " + "<<EOF " * REPEAT + "\n" + "EOF\n" * REPEAT,
+    # aws-guard: docker のグローバルオプションが続く
+    "docker global options": "docker " + "-H h " * LONG_REPEAT + "push img",
     # aws-guard: 閉じていないコマンド置換と、括弧・バッククォート・クォートの連続
     "unclosed $( in double quotes": f'echo "{"$(" * REPEAT}',
     "unclosed backtick": "`" * (REPEAT * 2 + 1),

@@ -84,8 +84,14 @@ JUST_COMMAND: Final = "just"
 AWS_COMMAND: Final = "aws"
 DOCKER_COMMAND: Final = "docker"
 DOCKER_PUSH: Final = "push"
-# docker push と docker image push の両方で push を見つけるため、docker の後ろの先頭の 2 語を見る
+# docker push と docker image push の両方で push を見つけるため、グローバルオプションの後ろの先頭の 2 語を見る
 DOCKER_PUSH_WORDS: Final = 2
+# 値を取る docker のグローバルオプション (docker --context prod push の --context)。値の語も読み飛ばす。
+# https://docs.docker.com/reference/cli/docker/ の Options で確かめた。値を取らないものは -D、--debug、--tls、
+# --tlsverify。知らないオプションは 1 語として読み飛ばす (値の語が残っても、push は先頭の 2 語の中に入る)
+DOCKER_VALUE_OPTIONS: Final = frozenset(
+    {"--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
+)
 # terraform state rm などの state
 TERRAFORM_STATE: Final = "state"
 # just のモジュールとレシピの区切り (infra::apply)
@@ -756,6 +762,27 @@ def check_just(args: list[str], recipes: frozenset[str]) -> str | None:
     return f"{JUST_COMMAND} {word}"
 
 
+def docker_subcommand(args: list[str]) -> list[str]:
+    """docker のグローバルオプション (とその値) を読み飛ばし、サブコマンドからの語を返す
+
+    --context=prod のように値を付けた形は 1 語、--context prod は 2 語として読み飛ばす。
+    """
+    i = 0
+    while i < len(args) and args[i].startswith(OPTION_PREFIX):
+        option = args[i]
+        i += 1
+        if option in DOCKER_VALUE_OPTIONS:
+            i += 1
+    return args[i:]
+
+
+def check_docker(args: list[str]) -> str | None:
+    """docker push / docker image push を、グローバルオプションの後ろで探す"""
+    if DOCKER_PUSH not in docker_subcommand(args)[:DOCKER_PUSH_WORDS]:
+        return None
+    return f"{DOCKER_COMMAND} {DOCKER_PUSH}"
+
+
 def check_aws(args: list[str]) -> str | None:
     i = 0
     while i < len(args) and args[i].startswith(OPTION_PREFIX):
@@ -878,8 +905,8 @@ def check_segment(tokens: list[str], config: Config, depth: int, heredocs: list[
         return check_just(args, config.just_recipes)
     if cmd in config.scripts:
         return tokens[0]
-    if cmd == DOCKER_COMMAND and DOCKER_PUSH in args[:DOCKER_PUSH_WORDS]:
-        return f"{DOCKER_COMMAND} {DOCKER_PUSH}"
+    if cmd == DOCKER_COMMAND:
+        return check_docker(args)
     if cmd == AWS_COMMAND:
         return check_aws(args)
     return None
@@ -947,7 +974,8 @@ def main() -> int:
     if not found:
         return EXIT_ALLOW
     print(
-        f"AWS を変更する操作は、ユーザーだけが実行する決まりです (aws-guard): {found}\n"
+        # 止めた操作には、利用者のコマンドの語 (ESC や改行を含みうる) が入るため、エスケープして書く
+        f"AWS を変更する操作は、ユーザーだけが実行する決まりです (aws-guard): {found!r}\n"
         "実行するコマンドをユーザーに伝え、実行を依頼してください。",
         file=sys.stderr,
     )

@@ -21,6 +21,9 @@ from _support import (
     tool_payload,
 )
 
+# 止める文言の改行の数 (止めた操作の行と、依頼の行の末尾)
+DENY_MESSAGE_NEWLINES: Final = 2
+
 # 設定 (.claude/aws-guard.json) に関係なく止めるもの
 DENY_COMMANDS: Final = (
     # terraform / tofu
@@ -50,6 +53,17 @@ DENY_COMMANDS: Final = (
     # docker push
     "docker push repo/app:1",
     "docker image push repo/app:1",
+    # 値を取るグローバルオプション (とその値) を読み飛ばしてから push を見る
+    "docker --context prod push img",
+    "docker -c prod push img",
+    "docker --context=prod push img",
+    "docker -H tcp://h push img",
+    "docker --host unix:///var/run/docker.sock image push img",
+    "docker -l debug image push img",
+    "docker --log-level=debug push img",
+    "docker --config /tmp/cfg push img",
+    "docker --tlsverify --tlscacert ca.pem --tlscert c.pem --tlskey k.pem -H tcp://h:2376 push img",
+    "docker -D push img",
     # aws CLI の読み取り以外
     "aws s3 rm s3://b/x",
     "aws s3 cp a s3://b/a",
@@ -150,6 +164,13 @@ ALLOW_COMMANDS: Final = (
     "docker build -t app .",
     "docker images",
     "docker pull repo/app:1",
+    # グローバルオプションの値が push という名前でも、サブコマンドは pull
+    "docker --context push pull img",
+    "docker -H tcp://h pull img",
+    "docker -l debug image ls",
+    "docker --config push build -t push .",
+    # SDK から直接 AWS を呼ぶ Python は、中身を調べない (README の「止められないもの」)
+    "python3 -c \"import boto3; boto3.client('s3').delete_object(Bucket='b', Key='k')\"",
     "aws s3 ls",
     "aws s3 ls s3://b/",
     "aws ec2 describe-instances",
@@ -301,6 +322,15 @@ class AwsGuardTest(ProjectTestCase):
         run = run_hook(AWS_GUARD_HOOK, bash_payload("cd infra && terraform apply"), project=self.project)
         self.assertIn("terraform apply", run.stderr)
         self.assertIn("ユーザー", run.stderr)
+
+    def test_deny_message_escapes_value(self) -> None:
+        """止める文言の、利用者のコマンドから来た値は、制御文字 (ESC、改行) をエスケープして書く"""
+        run = run_hook(AWS_GUARD_HOOK, bash_payload('aws s3 "rm\x1b[31mX\nY"'), project=self.project)
+        self.assertEqual(aws_guard_decision(run), DENY)
+        self.assertNotIn("\x1b", run.stderr)
+        self.assertIn("rm\\x1b[31mX\\nY", run.stderr)
+        # 文言の改行は、決まった 2 行の間の 1 つと末尾だけ (値の改行がそのまま出ていない)
+        self.assertEqual(run.stderr.count("\n"), DENY_MESSAGE_NEWLINES)
 
     def test_boto3(self) -> None:
         for code, expected in BOTO3_CASES:
