@@ -272,7 +272,8 @@ def read_payload() -> HookInput | None:
             stream.reconfigure(encoding=OUTPUT_ENCODING, errors=OUTPUT_ERRORS)
     try:
         payload = json.loads(sys.stdin.buffer.read())
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    # RecursionError: [ を何十万も並べたような、深く入れ子にした JSON
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return None
     return payload if is_hook_input(payload) else None
 

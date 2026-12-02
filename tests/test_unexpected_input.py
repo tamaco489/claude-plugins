@@ -43,6 +43,9 @@ from _support import (
     tool_payload,
 )
 
+# 入れ子の深さ。json.loads が RecursionError を出す (Python の再帰の上限 1000 を十分に超える)
+DEEP_JSON_DEPTH: Final = 200_000
+
 # 標準入力に渡す、検査できない入力。どの hook でも通す
 UNREADABLE_STDIN: Final[tuple[bytes, ...]] = (
     b"",
@@ -56,6 +59,10 @@ UNREADABLE_STDIN: Final[tuple[bytes, ...]] = (
     encode_payload({"tool_name": "Bash", "tool_input": "git commit -m bad"}),
     encode_payload({"tool_name": "Bash", "tool_input": ["terraform apply"]}),
     encode_payload({"tool_name": "Bash", "tool_input": None}),
+    # 深く入れ子にした JSON。閉じていないものと、閉じたもの、辞書の値の中にあるもの
+    b"[" * DEEP_JSON_DEPTH,
+    b"[" * DEEP_JSON_DEPTH + b"]" * DEEP_JSON_DEPTH,
+    b'{"tool_name": "Bash", "tool_input": {"command": ' + b"[" * DEEP_JSON_DEPTH + b"]" * DEEP_JSON_DEPTH + b"}}",
 )
 
 # 辞書だが、値が想定外の入力。落ちずに通す
