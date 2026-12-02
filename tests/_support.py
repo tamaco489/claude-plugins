@@ -66,6 +66,29 @@ SCRIPTS_DIR: Final = REPO_ROOT / "scripts"
 VULNS_SCRIPT: Final = SCRIPTS_DIR / "check-python-vulns.py"
 NPM_VULNS_SCRIPT: Final = SCRIPTS_DIR / "check-npm-vulns.py"
 
+# scripts/ のスクリプトを読み込み、通信を止めてから、差し替えのコード (run_script_main の fakes) を流すスクリプト。
+# 引数は scripts/ とスクリプトのパス。読み込んだモジュールは script という名前で、fakes の中から使える
+SCRIPT_MAIN_RUNNER: Final = """
+import importlib.util
+import sys
+import urllib.request
+
+sys.path.insert(0, sys.argv[1])
+
+
+def refuse_network(*args, **kwargs):
+    raise AssertionError("通信しようとしました")
+
+
+urllib.request.OpenerDirector.open = refuse_network
+spec = importlib.util.spec_from_file_location("script", sys.argv[2])
+script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(script)
+"""
+SCRIPT_MAIN_CALL: Final = "\nsys.exit(script.main())\n"
+# ロケールが ASCII の環境を作る環境変数。標準出力と標準エラーが ASCII になる
+ASCII_LOCALE_ENV: Final = {"LC_ALL": "C", "LANG": "C", "PYTHONIOENCODING": "ascii", "PYTHONUTF8": "0"}
+
 # プロジェクトのルートを hook に渡す環境変数
 PROJECT_DIR_ENV: Final = "CLAUDE_PROJECT_DIR"
 # 親のプロセス (pre-commit) が git に渡す環境変数。テストの git や hook が、このリポジトリの index を触らないよう外す
@@ -183,6 +206,17 @@ def run_script(
     return run_process(argv, stdin, project=project, env=env, removed_env=removed_env, cwd=cwd)
 
 
+def run_script_main(script: Path, fakes: str, *, env: Mapping[str, str] | None = None) -> Run:
+    """scripts/ のスクリプトの main を、別のプロセスで流す
+
+    通信は止め、fakes (script のモジュールの関数を差し替える Python のコード) を流してから main を呼ぶ。
+    ロケールなど、プロセスの外の条件で振る舞いが変わるものを確かめるため。
+    """
+    code = SCRIPT_MAIN_RUNNER + fakes + SCRIPT_MAIN_CALL
+    argv = [sys.executable, PYTHON_COMMAND_OPTION, code, str(SCRIPTS_DIR), str(script)]
+    return run_process(argv, env=env, cwd=SCRIPTS_DIR)
+
+
 def encode_payload(payload: object) -> bytes:
     """hook の入力を、Claude Code と同じく UTF-8 の JSON にする"""
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -295,14 +329,29 @@ def load_script_module(name: str, script: Path) -> ModuleType:
 
     ファイル名にハイフンがあり import 文で読めないため、パスから読み込む。
     スクリプトは同じディレクトリの部品 (_vulns.py) を import するので、直接実行したときと同じく sys.path に足す。
+
+    読み込んだモジュールは sys.modules に name で入れ、同じ name で 2 回目に呼ばれたら同じものを返す。
+    部品 (_vulns.py) を name="_vulns" で読むと、スクリプトが import する _vulns と同じものになり、
+    テストが部品の関数や定数を差し替えると、スクリプトの側にも効く。
     """
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        if Path(getattr(loaded, "__file__", "")).resolve() != script.resolve():
+            raise ImportError(f"{name} は別のファイルとして読み込み済みです: {loaded!r}")
+        return loaded
     if str(SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_DIR))
     spec = importlib.util.spec_from_file_location(name, script)
     if spec is None or spec.loader is None:
         raise ImportError(f"読み込めません: {script}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 実行する前に入れる (importlib のドキュメントの、ファイルから読み込む手順と同じ)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
     return module
 
 
@@ -314,7 +363,8 @@ class FakeResponse:
     """OpenerDirector.open が返す応答の代わり。with で使い、read で本文を、geturl で応答の URL を返す"""
 
     def __init__(self, body: object, url: str = FAKE_RESPONSE_URL) -> None:
-        self.body = json.dumps(body).encode()
+        # bytes はそのまま本文にする (JSON でない本文や、決まった大きさの本文を作るため)
+        self.body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.url = url
 
     def __enter__(self) -> "FakeResponse":
@@ -323,8 +373,10 @@ class FakeResponse:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            return self.body
+        return self.body[:size]
 
     def geturl(self) -> str:
         return self.url
@@ -343,4 +395,5 @@ class NetworkFreeTestCase(ProjectTestCase):
     """
 
     def setUp(self) -> None:
+        super().setUp()
         self.enterContext(mock.patch.object(urllib.request.OpenerDirector, "open", refuse_network))
