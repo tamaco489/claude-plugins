@@ -6,206 +6,349 @@
  *
  * 流れ:
  *   prompt.submit  プロンプトでレベルの指定や丁寧さの指示があれば、それで決める。
- *                  無ければ、プロンプトと直近の会話の抜粋を小さなモデル (既定は haiku) に判定させる
- *   turn.step      そのターンの最初のリクエストで、決めたエフォートに書き換える。
- *                  同じターンの残りのステップにも同じエフォートを使う
- *   ui.render      ステータスライン (settings の statusLine の出力) の 1 行目の末尾に、今のエフォートを足す
+ *                  無ければ、プロンプトと直近の会話の抜粋を小さなモデル (既定は haiku) に判定させる。
+ *                  決めた計画を `$.state` の待ちの列に置いてから、プロンプトを通す。
+ *                  列は前の値から作るので、必ず update で書く ($.state.get は 1 回の dispatch の中で
+ *                  同じ時点を読むため、get と set に分けると、並んだ dispatch の書き込みを消す)
+ *   turn.start     始まったターンの計画を列から取り出し、そのターンの判定として `$.state` に置く
+ *                  (結び付け方は turns.ts の先頭)
+ *   turn.step      ターンのすべてのステップで、そのターンの判定のエフォートに書き換える。
+ *                  最初のステップで、ステータスラインの表示を書く
+ *   ui.render      ステータスライン (settings の statusLine の出力) の 1 行目の末尾に、今のエフォートを足す。
+ *                  設定の statusLine が false なら登録しない
  *
- * 対象外:
- *   - サブエージェントのリクエスト (e.agentId)。サブエージェントの定義か
+ * 対象外 (書き換えない):
+ *   - サブエージェントのターンとリクエスト (e.agentId)。サブエージェントの定義か
  *     CLAUDE_CODE_SUBAGENT_EFFORT で決める
- *   - スラッシュコマンド。スキルの frontmatter の effort を優先する
- *   - 利用者以外から来たプロンプト (タスクの通知など)。直前の判定を引き継ぐ
+ *   - スラッシュコマンドのターン。スキルの frontmatter の effort を優先する
+ *   - メタのプロンプト (e.isMeta) と、どのプロンプトとも結び付かないターン。何も動いていないときの
+ *     メタのプロンプトは「何もしない」計画を列に置き、前の計画がそのターンに使われないようにする
+ *   - セッションのエフォートが max か数値のとき、エフォートが無いとき (エフォートを取らないモデルなど)
+ * 利用者以外から来たプロンプト (タスクの通知など) は、判定せず、利用者の直前の判定を引き継ぐ。
  *
- * 失敗したとき (判定役のエラー、時間切れ、返答が読めない) は何も変えない。
- * 会話の抜粋は、セッションと同じ認証で Anthropic のモデルにだけ送り、ほかには送らない。
+ * 失敗したとき (判定役のエラー、時間切れ、返答が読めない、hook の例外) は何も変えずに通す。
+ * 会話の抜粋は、セッションと同じ認証で、セッションと同じ提供元のモデルにだけ送る。
  */
+import type {
+  EngineInterface,
+  ModelCompleteResult,
+  PromptOrigin,
+  PromptSubmitInput,
+  Register,
+  TurnUsage,
+} from "claude-code";
 import { atom, read, update } from "claude-code";
-import type { Register } from "claude-code";
-import type { EffortBand } from "../types";
+import type { EffortBand, PendingPlan, TurnPlan } from "../types";
+import type { Config, Decision, Judgement, Level } from "./policy";
 import {
   buildExcerpt,
-  decide,
+  displayText,
   EXCERPT_MESSAGES,
   JUDGE_SCHEMA,
   JUDGE_SYSTEM,
+  judgedDecision,
   judgePrompt,
-  pendingSlot,
   quickDecision,
   readConfig,
   readJudgement,
-} from "./policy.ts";
-import type { Judgement, Level } from "./policy.ts";
+} from "./policy";
+import type { Claimed, SessionEffort } from "./turns";
+import {
+  bandFor,
+  claim,
+  decisionFor,
+  discard,
+  enqueue,
+  resolveTurn,
+  sameBand,
+  statusLineWith,
+  stepLevel,
+  withJudgeTime,
+  withNote,
+} from "./turns";
 
 /** 判定役の返答の上限 (トークン)。JSON 1 行で足りる */
 const JUDGE_MAX_TOKENS = 200;
+/** 判定役には考えさせない。時間は出力の長さで決まるため */
+const JUDGE_EFFORT = "low";
+/** ログに出す、エラーの文の上限 (UTF-16 の単位) */
+const ERROR_CHARS = 200;
 
 // 利用者が自分で打ったプロンプトの出どころ。これ以外は判定せず、直前の判定を引き継ぐ
-const USER_ORIGINS: ReadonlySet<string> = new Set([
+const USER_ORIGINS: ReadonlySet<PromptOrigin["kind"]> = new Set([
   "composer",
   "bridge",
   "sdk",
 ]);
 
+// ログの文言。可変の部分は、下の *Log の関数で組み立てる
 const TAG = "[effort-router]";
+/** 書き換えないとき */
+const UNCHANGED = "unchanged";
+/** 判定役の答えが無いとき */
+const NO_JUDGEMENT = "none";
+const JUDGE_LABEL = "judge:";
+const JUDGE_FAILED_LABEL = "judge failed:";
+const JUDGE_SKIPPED = "judge skipped";
+const MS_UNIT = "ms";
+const ARROW = "→";
+const DOT = "·";
+/** ターンの途中で打ったプロンプトの判定。今のターンは変えず、そのプロンプトのターンが始まったら使う */
+const QUEUED = "(queued)";
+const HOOK_FAILED = "prompt.submit hook failed;";
+const FAILED_AFTER_ENTERED = "after the prompt entered";
+const FAILED_PASSED_THROUGH = "prompt passed through";
+const STEP_LOG_LABEL = "step 0 at";
+const CACHE_READ_LABEL = "cache read";
+const CACHE_WRITE_LABEL = "write";
+/** 何もしない判定 */
+const UNTOUCHED: Decision = { kind: "keep", note: "" };
 
-// ステータスラインに出す内容。描画のたびに読む
-const band = atom({ plugin: "effort-router", key: "band" } as const, null);
+// `$.state` の値。値の形を変えたら shape の名前も変える (古いコードが書いた値を「無い」と読ませるため)
+const BAND_REF = { plugin: "effort-router", key: "band" } as const;
+const BAND_SHAPE = "band-2";
+const band = atom(BAND_REF, null, { shape: BAND_SHAPE });
+const PENDING_REF = { plugin: "effort-router", key: "pending" } as const;
+const PENDING_SHAPE = "pending-1";
+const pending = atom(PENDING_REF, [], { shape: PENDING_SHAPE });
+const TURN_REF = { plugin: "effort-router", key: "turn" } as const;
+const TURN_SHAPE = "turn-1";
+const turn = atom(TURN_REF, null, { shape: TURN_SHAPE });
+const CARRIED_REF = { plugin: "effort-router", key: "carried" } as const;
+const CARRIED_SHAPE = "carried-1";
+const carried = atom(CARRIED_REF, null, { shape: CARRIED_SHAPE });
 
-// レベルごとの色 (SGR)。重いほど目立つ色にする。ステータスラインの文字列は SGR を描く
-const LEVEL_SGR: Readonly<Record<string, string>> = {
-  low: "\x1b[1;32m",
-  medium: "\x1b[1;36m",
-  high: "\x1b[1;33m",
-  xhigh: "\x1b[1;35m",
-};
-const SGR_RESET = "\x1b[0m";
-// 項目の区切り。多くのステータスラインの書き方に合わせる
-const SEPARATOR = " | ";
+type Dollar = EngineInterface;
 
-/** ステータスラインに足す文字列 */
-function bandText(shown: EffortBand): string {
-  const color = LEVEL_SGR[shown.level] ?? "";
-  const note = shown.note ? `${SEPARATOR}${shown.note}` : "";
-  return `effort ${color}${shown.level}${color ? SGR_RESET : ""} (${shown.source})${note}`;
+/** プロンプトから決めた計画と、ログに出す文 (無ければ null) */
+interface Planned {
+  readonly plan: TurnPlan;
+  readonly log: string | null;
+}
+
+/** 判定役に聞いた結果 */
+interface Judged {
+  readonly decision: Decision;
+  /** ログに出す、判定役の答え */
+  readonly summary: string;
+  readonly ms: number;
+}
+
+function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return displayText(text, ERROR_CHARS);
+}
+
+/** 判定役に聞き、判定を返す。失敗したら keep (何も変えない) */
+async function judge(
+  $: Dollar,
+  prompt: PromptSubmitInput,
+  config: Config,
+  signal: AbortSignal,
+): Promise<Judged> {
+  const startedAt = await $.clock.now();
+  const messages = await $.session.messages({ last: EXCERPT_MESSAGES });
+  const excerpt = "deny" in messages ? "" : buildExcerpt(messages);
+  const reply = await $.model.complete(
+    {
+      model: config.judgeModel,
+      system: JUDGE_SYSTEM,
+      prompt: judgePrompt(excerpt, prompt.text),
+      schema: JUDGE_SCHEMA,
+      effort: JUDGE_EFFORT,
+      maxTokens: JUDGE_MAX_TOKENS,
+      timeoutMs: config.judgeTimeoutMs,
+    },
+    { signal },
+  );
+  const ms = Math.round((await $.clock.now()) - startedAt);
+  const judgement = reply.isAnswered ? readJudgement(reply.text) : null;
+  const decision = judgedDecision({
+    prompt: prompt.text,
+    judgement,
+    hasAttachments: (prompt.attachments?.length ?? 0) > 0,
+    config,
+  });
+  const summary = judgementSummary(reply, judgement);
+  return {
+    decision: withNote(decision, withJudgeTime(decision.note, ms)),
+    summary,
+    ms,
+  };
+}
+
+/** ログに出す、判定役の答え ("high (未経験領域)"、"none: aborted") */
+function judgementSummary(
+  reply: ModelCompleteResult,
+  judgement: Judgement | null,
+): string {
+  if (judgement !== null) return `${judgement.level} (${judgement.reason})`;
+  if (!reply.isAnswered) return `${NO_JUDGEMENT}: ${reply.reason}`;
+  return NO_JUDGEMENT;
+}
+
+/** ログに出す、決めたレベル */
+function resultText(decision: Decision): string {
+  return decision.kind === "set" ? decision.level : UNCHANGED;
+}
+
+/** 判定役のログ ("[effort-router] judge: high (理由) → high · 1082ms") */
+function judgedLog(judged: Judged): string {
+  const result = resultText(judged.decision);
+  const time = `${String(judged.ms)}${MS_UNIT}`;
+  return `${TAG} ${JUDGE_LABEL} ${judged.summary} ${ARROW} ${result} ${DOT} ${time}`;
+}
+
+/** 判定役に聞かずに決めたときのログ ("[effort-router] explicit: low · judge skipped") */
+function quickLog(decision: Decision): string {
+  const source = decision.kind === "set" ? decision.source : UNCHANGED;
+  return `${TAG} ${source}: ${resultText(decision)} ${DOT} ${JUDGE_SKIPPED}`;
+}
+
+/** 判定役の呼び出しが例外になったときのログ */
+function judgeFailedLog(error: unknown): string {
+  return `${TAG} ${JUDGE_FAILED_LABEL} ${errorText(error)}`;
+}
+
+/** prompt.submit の hook が落ちたときのログ */
+function hookFailedLog(isCalled: boolean): string {
+  const when = isCalled ? FAILED_AFTER_ENTERED : FAILED_PASSED_THROUGH;
+  return `${TAG} ${HOOK_FAILED} ${when}`;
+}
+
+/** ターンの途中で打ったプロンプトのログには、今のターンが変わったと読めないよう印を付ける */
+function promptLog(log: string, isMidTurn: boolean): string {
+  if (!isMidTurn) return log;
+  return `${log} ${QUEUED}`;
+}
+
+/** 書き換えた最初のステップの、キャッシュのログ */
+function cacheLog(level: Level, usage: TurnUsage): string {
+  const readTokens = String(usage.cache_read_input_tokens);
+  const writeTokens = String(usage.cache_creation_input_tokens);
+  return `${TAG} ${STEP_LOG_LABEL} ${level}: ${CACHE_READ_LABEL} ${readTokens}, ${CACHE_WRITE_LABEL} ${writeTokens}`;
+}
+
+/** プロンプトから、そのターンの計画を決める */
+async function planFor(
+  $: Dollar,
+  prompt: PromptSubmitInput,
+  config: Config,
+  signal: AbortSignal,
+): Promise<Planned> {
+  // メタのプロンプトとスラッシュコマンドは触らない。「何もしない」をターンに伝えるため、計画は置く
+  if (prompt.isMeta) return { plan: { kind: "skip" }, log: null };
+  if (prompt.command) return { plan: { kind: "skip" }, log: null };
+  if (!USER_ORIGINS.has(prompt.origin.kind)) {
+    return { plan: { kind: "carry" }, log: null };
+  }
+  // レベルの指定や丁寧さの指示があれば、判定役に聞かずに決める
+  const quick = quickDecision(prompt.text, config);
+  if (quick) return { plan: quick, log: quickLog(quick) };
+  try {
+    const judged = await judge($, prompt, config, signal);
+    return { plan: judged.decision, log: judgedLog(judged) };
+  } catch (error) {
+    // 送る前に拒まれた (使えないモデルなど) ときだけ例外になる。何も変えずに進める
+    return { plan: UNTOUCHED, log: judgeFailedLog(error) };
+  }
+}
+
+async function enqueuePlan($: Dollar, entry: PendingPlan): Promise<void> {
+  await update($, pending, (list) => enqueue(list, entry));
+}
+
+async function discardPlan($: Dollar, text: string): Promise<void> {
+  await update($, pending, (list) => discard(list, text));
+}
+
+/** 始まったターンの計画を列から取り出し、そのターンの判定として置く */
+async function startTurn(
+  $: Dollar,
+  turnId: string,
+  text: string,
+): Promise<void> {
+  // update は書き込みが重なると変更の関数を呼び直すので、結果は最後に呼ばれたときのものを使う
+  let claimed: Claimed = { plan: null, rest: [] };
+  await update($, pending, (list) => {
+    claimed = claim(list, text);
+    return claimed.rest;
+  });
+  let decision: Decision = UNTOUCHED;
+  await update($, carried, (before) => {
+    const resolved = resolveTurn(claimed.plan, before);
+    decision = resolved.decision;
+    return resolved.carried;
+  });
+  await $.state.set(TURN_REF, {
+    shape: TURN_SHAPE,
+    value: { turnId, decision },
+  });
+}
+
+/** ターンの最初のステップで、ステータスラインの表示を書く。変わらなければ書かない */
+async function showBand(
+  $: Dollar,
+  decision: Decision | null,
+  sessionEffort: SessionEffort,
+): Promise<EffortBand> {
+  const shown = bandFor(decision, sessionEffort);
+  if (sameBand(await read($, band), shown)) return shown;
+  await $.state.set(BAND_REF, { shape: BAND_SHAPE, value: shown });
+  return shown;
 }
 
 export const register: Register = (on, options) => {
   const config = readConfig(options);
-  const pending = pendingSlot();
-  // いまのターンと、そこで使うエフォート。ターンの 2 ステップ目以降に同じ値を使うため
-  let currentTurnId: string | undefined;
-  let currentLevel: Level | null = null;
-  // 利用者の最後のプロンプトで決めたエフォート。タスクの通知などで始まるターンに引き継ぐ
-  let lastUserLevel: Level | null = null;
-  let lastUserSource: EffortBand["source"] = "auto";
-  // 最後の判定の要約。ステータスラインに出す
-  let lastNote = "";
 
   on("prompt.submit", async ($, e, next) => {
-    if (e.command) return next(e);
-    if (e.isMeta || !USER_ORIGINS.has(e.origin.kind)) return next(e);
-
-    // レベルの指定や丁寧さの指示があれば、判定役に聞かずに決める
-    const quick = quickDecision(e.text, config);
-    if (quick) {
-      lastNote = quick.note;
-      pending.put(quick);
-      // プロンプトが会話に入る前に書いたログは、プロンプトより上に置かれて見落としやすい。
-      // 入った後に書き、プロンプトの下に出す
-      const entered = await next(e);
-      if (config.log)
-        $.ui.log(`${TAG} ${quick.source}: ${quick.level} · judge skipped`);
-      return entered;
-    }
-
-    let judgement: Judgement | null = null;
-    const startedAt = await $.clock.now();
-    try {
-      const messages = await $.session.messages({ last: EXCERPT_MESSAGES });
-      const excerpt = "deny" in messages ? "" : buildExcerpt(messages);
-      const reply = await $.model.complete({
-        model: config.judgeModel,
-        system: JUDGE_SYSTEM,
-        prompt: judgePrompt(excerpt, e.text),
-        schema: JUDGE_SCHEMA,
-        effort: "low",
-        maxTokens: JUDGE_MAX_TOKENS,
-        timeoutMs: config.judgeTimeoutMs,
-      });
-      if (reply.isAnswered) judgement = readJudgement(reply.text);
-      else if (config.log)
-        $.ui.log(`${TAG} judge gave no answer: ${reply.reason}`);
-    } catch (error) {
-      if (config.log) $.ui.log(`${TAG} judge failed: ${String(error)}`);
-    }
-    const ms = Math.round((await $.clock.now()) - startedAt);
-
-    // セッションのエフォートは turn.step で分かるので、max / 数値の扱いはそちらで行う
-    const decision = decide(
-      e.text,
-      judgement,
-      undefined,
-      (e.attachments?.length ?? 0) > 0,
-      config,
-    );
-    const judgeTime = `判定 ${(ms / 1000).toFixed(1)}s`;
-    lastNote = decision.note
-      ? `${decision.note}${SEPARATOR}${judgeTime}`
-      : judgeTime;
-    pending.put(decision);
+    const isMidTurn = e.turnId !== undefined;
+    // ターンの途中のメタのプロンプトは、そのターンに入るだけで、ターンを始めない
+    if (e.isMeta && isMidTurn) return next(e);
+    const planned = await planFor($, e, config, next.signal);
+    // 判定を、そのターンが始まる前に置く (next(e) の中でターンが始まるため)
+    await enqueuePlan($, { text: e.text, isMidTurn, plan: planned.plan });
     const entered = await next(e);
-    if (config.log) {
-      const judged = judgement
-        ? `${judgement.level} (${judgement.reason})`
-        : "none";
-      $.ui.log(
-        `${TAG} judge: ${judged} → ${decision.level ?? "unchanged"} · ${ms}ms`,
-      );
+    if (entered.drop !== undefined) await discardPlan($, e.text);
+    // プロンプトが会話に入る前に書いたログは、プロンプトより上に置かれて見落としやすい。入った後に書く
+    if (config.log && planned.log !== null) {
+      $.ui.log(promptLog(planned.log, isMidTurn));
     }
     return entered;
   }).catch(($, e, next) => {
-    // 判定で落ちても、プロンプトは止めずにそのまま通す
-    if (config.log)
-      $.ui.log(`${TAG} prompt.submit hook failed; prompt passed through`);
+    // 止めるための hook ではないので、落ちてもプロンプトはそのまま通す (next は呼び直しても 1 回だけ流れる)
+    if (config.log) $.ui.log(hookFailedLog(next.called));
+    return next(e);
+  });
+
+  on("turn.start", async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e);
+    await startTurn($, e.turnId, e.text);
     return next(e);
   });
 
   on("turn.step", async function* ($, e, next) {
     if (e.agentId !== undefined) return yield* next(e);
-
-    // 同じターンの 2 ステップ目以降は、最初に決めた値を使い続ける
-    if (e.index > 0 && e.turnId === currentTurnId) {
-      return yield* next(currentLevel ? { ...e, effort: currentLevel } : e);
-    }
-
-    const decision = pending.take();
-    currentTurnId = e.turnId;
-    // 判定が無いターン (タスクの通知など) は、利用者の直前の判定を引き継ぐ
-    let level: Level | null = decision ? decision.level : lastUserLevel;
-    // セッションが max か数値なら、人が意図して決めたものとして触らない
-    if (e.effort === "max" || typeof e.effort === "number") level = null;
-    currentLevel = level;
-    if (decision) {
-      lastUserLevel = decision.level;
-      lastUserSource = decision.source;
-    }
-
-    const shown: EffortBand = level
-      ? {
-          level,
-          source: decision ? decision.source : lastUserSource,
-          note: decision ? lastNote : "carried over",
-        }
-      : {
-          level: String(e.effort ?? "default"),
-          source: "session",
-          note: decision ? lastNote : "",
-        };
-    await update($, band, () => shown);
-    if (!level || level === e.effort) return yield* next(e);
+    const decision = decisionFor(await read($, turn), e.turnId);
+    if (e.index === 0) await showBand($, decision, e.effort);
+    const level = stepLevel(decision, e.effort);
+    if (level === null) return yield* next(e);
 
     const result = yield* next({ ...e, effort: level });
-    // 書き換えたステップでキャッシュが読めたかを残す。read が 0 で write が大きければ外れている
-    const usage = result?.usage;
-    if (usage && config.log) {
-      $.ui.log(
-        `${TAG} step 0 at ${level}: cache read ${usage.cache_read_input_tokens}, write ${usage.cache_creation_input_tokens}`,
-      );
+    // 書き換えた最初のステップで、キャッシュが読めたかを残す。read が 0 で write が大きければ外れている
+    if (config.log && e.index === 0 && result.usage !== null) {
+      $.ui.log(cacheLog(level, result.usage), { to: "debug" });
     }
     return result;
   });
 
+  if (!config.statusLine) return;
   on("ui.render", { component: "StatusLine" }, async ($, e, next) => {
-    if (!config.statusLine) return next(e);
     const shown = await read($, band);
     if (shown === null) return next(e);
-
-    // ステータスラインの出力の 1 行目の末尾に足す。出力が無ければその 1 行だけを出す
-    const lines = (e.props.text ?? "").split("\n");
-    lines[0] = lines[0]
-      ? `${lines[0]}${SEPARATOR}${bandText(shown)}`
-      : bandText(shown);
-    return next({ ...e, props: { ...e.props, text: lines.join("\n") } });
+    return next({
+      ...e,
+      props: { ...e.props, text: statusLineWith(e.props.text, shown) },
+    });
   });
 };
