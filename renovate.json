@@ -42,6 +42,12 @@
       "matchDatasources": ["npm"],
       "minimumReleaseAge": "3 days",
       "automerge": false
+    },
+    {
+      "description": "PR のレビューの action (anthropics/claude-code-action) は、Claude の秘密 (CLAUDE_CODE_OAUTH_TOKEN) を受け取るので、SHA だけの更新でも自動でマージせず、公開から 3 日待ってから上げる。自動でマージする規則より後ろに置いて上書きする",
+      "matchDepNames": ["anthropics/claude-code-action"],
+      "minimumReleaseAge": "3 days",
+      "automerge": false
     }
   ]
 }
