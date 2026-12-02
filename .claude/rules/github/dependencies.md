@@ -10,6 +10,7 @@ CI で使う道具の版は Renovate が自動で上げ、CI の Python と npm 
 | 対象                                     | 置き場所                                                       | 版の書き方                                                         |
 | ---------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `actions/checkout`、`astral-sh/setup-uv` | `.github/workflows/*.yaml`                                     | SHA で固定し、版を行末のコメントに書く                             |
+| `anthropics/claude-code-action`          | `.github/workflows/claude-review.yaml`                         | SHA で固定し、版を行末のコメントに書く                             |
 | ruff、mypy                               | `scripts/check-python.sh` の `RUFF_VERSION`、`MYPY_VERSION`    | 直前の行に `# renovate:` の注釈                                    |
 | CI の Python                             | `scripts/check-python.sh` の `MIN_PYTHON`                      | 直前の行に `# renovate:` の注釈                                    |
 | CI の Claude Code (mod の検査)           | `.github/workflows/ci-mods.yaml` の `CLAUDE_CODE_VERSION`      | 直前の行に `# renovate:` の注釈                                    |
@@ -23,16 +24,21 @@ CI で使う道具の版は Renovate が自動で上げ、CI の Python と npm 
 
 ## 自動でマージする条件
 
-| 更新の種類                                      | 自動でマージするか          |
-| ----------------------------------------------- | --------------------------- |
-| パッチ版 (`3.12.16` → `3.12.17` など)           | する                        |
-| action の SHA だけの更新 (タグの付け直し)       | する                        |
-| マイナー版以上 (ruff の `0.17` → `0.18` を含む) | しない。PR を見てマージする |
+| 更新の種類                                            | 自動でマージするか                             |
+| ----------------------------------------------------- | ---------------------------------------------- |
+| パッチ版 (`3.12.16` → `3.12.17` など)                 | する                                           |
+| action の SHA だけの更新 (タグの付け直し)             | する                                           |
+| `anthropics/claude-code-action` の更新 (SHA だけでも) | しない。公開から 3 日待ち、PR を見てマージする |
+| マイナー版以上 (ruff の `0.17` → `0.18` を含む)       | しない。PR を見てマージする                    |
 
 - **CI の npm の道具 (Claude Code、Biome、prettier) は、公開から 3 日待ってから上げ、パッチ版でも自動でマージしない** (`minimumReleaseAge`、`automerge: false`)
   - npm のパッケージは install のときにスクリプト (`postinstall`) を実行しうる。悪い版が取り下げられる時間を取る
   - Biome と prettier は、CI だけでなく pre-commit で開発者の手元でも `npx` で取得して実行される
   - mod の検査 (`ci-mods`) は必須の検査ではないため、自動でマージすると `ci-mods` が落ちたまま `main` に入りうる。PR で `ci-mods` が通ったことを見てマージする
+- **`anthropics/claude-code-action` は、SHA だけの更新やパッチ版でも自動でマージせず、公開から 3 日待ってから上げる** (`minimumReleaseAge`、`automerge: false`)
+  - Claude の秘密 (`CLAUDE_CODE_OAUTH_TOKEN`) と、コメントを書ける `GITHUB_TOKEN` を受け取るため。悪い版が入ると秘密が漏れうる
+  - PR では、許可の扱い (既定の permission mode、`.git/config` へのトークンの書き方、`claude_args` の並び) が変わっていないかを見る (`code/security.md` の「CI の道具」)
+  - `renovate.json` では、自動でマージする規則より後ろに置く。後ろの規則が勝つため
 - 自動でマージするのは、必須の検査 (`ci-python`) が通ってから。**ブランチ保護で `ci-python` を必須にしていないと、検査を待たずにマージされる**
 - `ci-python` は必須の検査なので、変更したファイルで絞らず、すべての PR で走らせる。絞ると、対象外のファイルだけを変える PR が検査待ちのままマージできなくなる
 - ruff は 0.x のため、マイナー版でも挙動が変わることがある。自動でマージしない
