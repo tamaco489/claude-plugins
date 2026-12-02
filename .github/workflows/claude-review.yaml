@@ -31,8 +31,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      # レビューの結果を PR のコメントに書くため
-      pull-requests: write
+      # PR の情報と差分を読むため (action の fork の判定、gh pr diff)
+      pull-requests: read
+      # レビューの結果を PR のコメントに書くため。PR の会話のコメントは Issue の API で書く
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,13 +42,30 @@ jobs:
           persist-credentials: false
 
       - uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
+        env:
+          # Claude Code が起動するコマンド (Bash、hook) の環境から、秘密 (CLAUDE_CODE_OAUTH_TOKEN など) を除く。
+          # GitHub のトークンは残るので gh pr diff は動く。action は allowed_non_write_users のときしか自分では付けない
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # Claude の GitHub App を入れずに、workflow のトークンでコメントする
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # action は .git/config の remote の URL に GITHUB_TOKEN を埋め、許可の一覧に Read を名前だけで足す
+          # (作業ディレクトリの外も読める)。ファイルの読み取りを作業ディレクトリの中に絞る
+          settings: |
+            {
+              "permissions": {
+                "defaultMode": "dontAsk",
+                "blockReadsOutsideWorkingDirectories": true
+              }
+            }
           # レビューだけなので、ファイルの変更とコマンドの実行を読み取りに絞る
-          # git diff・log・show は --output=<パス> でファイルを書けるため許可しない
+          # - action は既定で --permission-mode auto を付け、一覧に無い呼び出しを分類器が通しうる。
+          #   dontAsk にして、一覧に無い呼び出しを拒否する。claude_args は action の引数より後ろに付き、後ろが勝つ
+          # - git diff・log・show は --output=<パス> でファイルを書けるため許可しない
+          # - 書き込みのツールは名前で禁止する (MultiEdit は古い版の名前)。.git/ は読ませない
           claude_args: |
+            --permission-mode dontAsk
             --allowedTools "Read,Glob,Grep,Task,Bash(gh pr diff:*),Bash(gh pr view:*)"
-            --disallowedTools "Edit,Write,NotebookEdit"
-            --append-system-prompt "PR のレビューを頼まれたら、CLAUDE.md の「エージェント」に従い、code-reviewer と、変更した言語に合わせて python-reviewer か mod-reviewer に差分をレビューさせ、指摘を日本語でまとめて返す。ファイルは変えない。"
+            --disallowedTools "Edit,Write,MultiEdit,NotebookEdit,Read(**/.git/**)"
+            --append-system-prompt "PR のレビューを頼まれたら、CLAUDE.md の「エージェント」に従い、code-reviewer と、変更した言語に合わせて python-reviewer か mod-reviewer に差分をレビューさせ、指摘を日本語でまとめて返す。ファイルは変えない。この実行では、差分は git diff ではなく gh pr diff で読む。検査のスクリプト (scripts/check-*.sh) は流さず、ファイル (tmp/ も) を書かない。エージェントにもそう伝え、レビューの結果には検査のスクリプトを流していないと書く。"

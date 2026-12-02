@@ -43,5 +43,9 @@ PR の会話のタブに `@claude` を含むコメントを書くと、Claude Co
 - 動かせるのは、リポジトリの持ち主のコメントだけ
 - 差分の行へのレビューコメントでは動かない。そのイベントでは PR の版の workflow が秘密つきで動くため (`code/security.md`)
 - レビューは `code-reviewer` と、言語に合わせて `python-reviewer` か `mod-reviewer` が行う。ファイルは変えない
+- CI では、許可の一覧に無いものは拒否される (`code/security.md` の「CI の道具」)。そのため、手元のレビューと次が違う
+  - 差分は `git diff main...HEAD` ではなく `gh pr diff` で読む
+  - 検査のスクリプト (`scripts/check-python.sh`、`scripts/check-mods.sh`) は流さず、流していないと結果に書く。`tmp/` などにファイルを書いて試すこともしない
+  - `.git/` の中と、作業ディレクトリの外は読めない
 - 毎回の PR では動かない。Claude の利用枠 (サブスク) を使うので、レビューが欲しいときだけコメントする
 - 認証には、secrets の `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` で作るトークン) を使う
