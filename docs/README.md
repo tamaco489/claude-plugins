@@ -6,10 +6,11 @@ A Claude Code plugin marketplace by tamaco489.
 
 ## Plugins
 
-| Plugin                                      | Description                                                                     |
-| ------------------------------------------- | ------------------------------------------------------------------------------- |
-| [gh-flow](../plugins/gh-flow/README.md)     | Hooks that enforce commit, Issue, and PR conventions, and skills to create them |
-| [aws-guard](../plugins/aws-guard/README.md) | Hooks that stop Claude from running operations that change AWS                  |
+| Plugin                                              | Description                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [gh-flow](../plugins/gh-flow/README.md)             | Hooks that enforce commit, Issue, and PR conventions, and skills to create them                  |
+| [aws-guard](../plugins/aws-guard/README.md)         | Hooks that stop Claude from running operations that change AWS                                   |
+| [effort-router](../plugins/effort-router/README.md) | A mod that picks the main conversation's reasoning effort for each turn, keeping the model fixed |
 
 The plugin documents are written in Japanese.
 

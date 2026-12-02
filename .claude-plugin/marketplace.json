@@ -1,7 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "tamaco489",
-  "owner": { "name": "tamaco489" },
+  "owner": {
+    "name": "tamaco489"
+  },
   "plugins": [
     {
       "name": "gh-flow",
@@ -12,6 +14,11 @@
       "name": "aws-guard",
       "source": "./plugins/aws-guard",
       "description": "AWS を変更する操作を Claude が実行しないように止める hooks"
+    },
+    {
+      "name": "effort-router",
+      "source": "./plugins/effort-router",
+      "description": "モデルは固定したまま、メインの会話のエフォートをターンごとに自動で決める mod"
     }
   ]
 }
