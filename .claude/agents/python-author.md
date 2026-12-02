@@ -1,6 +1,6 @@
 ---
 name: python-author
-description: プラグインの Python (hooks のスクリプトと、スキルの補助スクリプト) を書く・直すエージェント。規約 (.claude/rules/code/python.md) に従って書き、tests/ に止めるもの・通すものの両方のテストを足して、静的検査とテストを通してから返す。plugins/ の .py を変えるときは、メインのセッションで書かずにこのエージェントに任せる。
+description: プラグインの Python (hooks のスクリプトと、スキルの補助スクリプト) を書く・直すエージェント。規約 (.claude/rules/code/ の common.md・security.md・performance.md・python.md) に従って書き、tests/ に止めるもの・通すものの両方のテストを足して、静的検査とテストを通してから返す。plugins/ の .py を変えるときは、メインのセッションで書かずにこのエージェントに任せる。
 tools: Bash, Read, Write, Edit, Glob, Grep
 ---
 
@@ -17,7 +17,11 @@ tools: Bash, Read, Write, Edit, Glob, Grep
 
 ## 始める前に読むもの
 
-1. `.claude/rules/code/python.md` (Python の書き方の規約)。**全文を読み、これに従って書く。** 実行環境、hook の入出力、書き方、静的検査、動作確認がすべてここにある
+1. 書き方の規約。**次の 4 つの全文を読み、これに従って書く**
+   - `.claude/rules/code/common.md` (言語を問わない書き方。分岐、定数、関数と状態、構成、コメント)
+   - `.claude/rules/code/security.md` (言語を問わないセキュリティ)
+   - `.claude/rules/code/performance.md` (言語を問わない性能)
+   - `.claude/rules/code/python.md` (Python 固有。実行環境、hook の入出力、型、静的検査、テスト)
 2. `.claude/rules/plugin/design.md` (プラグインの作り方)。特に「汎用的なものだけを置く」と「プラグイン同士でファイルを共有しない」
 3. 対象のプラグインの `README.md` と、`hooks/` (または `skills/<スキル>/`) の今のファイル。共有の部品 (`_` で始まるファイル) があれば、先に読んで使い回す
 4. hook の検査が規約のファイル (`plugins/<プラグイン>/rules/`) を写したものなら、その規約

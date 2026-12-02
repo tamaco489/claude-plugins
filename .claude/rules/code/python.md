@@ -1,6 +1,13 @@
 # Python の書き方
 
-このリポジトリで Python を書くときの決まり。初めてこのリポジトリを触る人 (エージェントを含む) が、このファイルだけを読んで正しく書けることを目指している。
+このリポジトリで Python を書くときの、Python 固有の決まり。
+言語を問わない決まりは、次の 3 つにある。**Python を書くときは、このファイルと合わせて 3 つとも読む。**
+
+| 規約                  | 中身                                                       |
+| --------------------- | ---------------------------------------------------------- |
+| `code/common.md`      | 分岐 (早期 return)、定数、関数と状態、構成、コメント       |
+| `code/security.md`    | 外から来た値、正規表現、外部のコマンド、送るデータ         |
+| `code/performance.md` | 呼ばれる頻度、利用者が待つ経路、入力の長さ、測って確かめる |
 
 > [!IMPORTANT]
 > 最低限、次の 5 つは必ず守る。理由と詳細は後の節にある。
@@ -159,7 +166,7 @@ def main() -> int:
 - 文字列であるべき値が文字列でないときは、空文字列として扱う (`text_value()`)。キーが無いときと同じ扱いになる
 - 辞書は `payload["tool_input"]` ではなく `payload.get("tool_input", {})` で読む。キーが無くても落ちない
 - `shlex.split` は、閉じていないクォートで `ValueError` を出す。捕まえて、検査できないものとして扱う
-- **通信しない。** hook はツールを実行するたびに動くため、遅いと Claude の作業全体が遅くなる
+- **通信しない。** hook はツールを実行するたびに動くため、遅いと Claude の作業全体が遅くなる (`security.md`、`performance.md`)
 
 ファイルと設定:
 
@@ -181,7 +188,7 @@ def main() -> int:
 - 利用者の値を文言に入れるときは `{value!r}` で入れる。単独の surrogate もエスケープされ、出力が正しい UTF-8 のままになる
 - macOS は、ロケールにかかわらずファイルシステムの文字コードが UTF-8 なので、この種の不具合は手元で再現しない。テストで、UTF-8 として正しくないバイト列や単独の surrogate を渡して確かめる
 
-外部のコマンド (`subprocess`):
+外部のコマンド (`subprocess`。`security.md` の「コードと外部のコマンド」):
 
 - 実行するコマンドは、`shutil.which()` で探した絶対パスで呼ぶ。見つからなければ、失敗したときと同じに扱う
 - 引数はリストで渡し、`shell=True` を使わない
@@ -246,120 +253,34 @@ def main() -> int:
 
 ### 正規表現
 
-**信頼できない入力 (コマンドの文字列、ファイル) に使う正規表現は、処理時間が入力の長さに比例するように書く。** Python の `re` には、マッチにタイムアウトを付ける機能が無い。
+書き方は `security.md` の「正規表現」に従う。Python 固有のことだけを書く。
 
-- 入れ子の量指定子 (`(a+)+`)、重なる選択肢 (`(a|aa)+`)、重なる量指定子の並び (`\s*(.+?)\s*`) を避ける
-- 改行をまたぐ `\s*` が、区切りの直後に続く形を避ける (`[^\S\n]*` で改行を除く)
+- Python の `re` にはタイムアウトが無い
 - 必要なら、3.11 からの possessive 量指定子 (`*+`) や atomic group (`(?>...)`) を使う
-- 正規表現で書くと遅くなるもの (ヒアドキュメントなど) は、行ごとの処理にする
-- 書いたら、最悪の入力 (閉じていない記号や空白を何万回も並べる) で時間を測るテストを足す
+- 最悪の入力で時間を測るテストは `tests/test_performance.py` に置く
 
 ## コードの書き方
+
+言語を問わない書き方 (分岐、定数、関数と状態、コメント) は `common.md` にある。ここには Python 固有のことだけを書く。
 
 ### 構成
 
 ファイルは、上から次の順に書く。
 
 1. shebang
-2. モジュールの docstring (下の「docstring とコメント」)
+2. モジュールの docstring (下の「docstring」)
 3. import (標準ライブラリだけ。ruff が順番を揃える)
-4. 定数 (大文字のスネークケース。`TERRAFORM_DENY = {...}`)
+4. 定数 (大文字のスネークケース。`TERRAFORM_DENY = {...}`。正規表現は `re.compile` しておく)
 5. 関数
 6. `main()` と、末尾の `if __name__ == "__main__": sys.exit(main())`
 
-- **検査の対象 (止めるコマンドの一覧、正規表現) は、ファイルの先頭の定数にまとめる。** 関数の中に埋め込まない。対象を足すときに 1 か所を見ればよいようにする
-- 正規表現は定数として `re.compile` しておく。**直前のコメントに、一致させたい文字列の例を書く**
-
-```python
-# | `claude` | `#f49c51` | Claude Code の設定 (`CLAUDE.md`、`.claude/` 配下) |
-# 説明の列の前後の空白は、正規表現ではなく呼び出し側の .strip() で外す (処理時間を長さに比例させるため)
-LABEL_ROW: Final = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|(.+)\|$")
-```
-
-- 関数は 1 つのことだけをする。`main()` は入力を読み、検査の関数を呼び、判定を出すだけにする
-- 書き換えられるグローバル変数を持たない
+- `main()` は入力を読み、検査の関数を呼び、判定を出すだけにする
 - import はファイルの先頭に書く。**例外として、まれにしか使わず import が重いモジュール** (gh-flow の `subprocess` と `shutil` は合わせて約 3 ms) は、使う関数の中で import してよい。hook はツールを実行するたびに起動するため。そうした箇所には、理由をコメントで書く
 
-### 分岐の書き方
+### 定数
 
-**`elif` と `else` をできるだけ使わず、条件を反転した早期 return (ガード節) で書く。** 冗長になってもよい。
-
-- 関数の頭に「対象外なら抜ける」を並べ、本筋の処理を浅いインデントに置く
-- `return` の代わりに、ループの中では `continue` / `break`、異常なら `raise` で抜けてよい
-- 分岐が続くときは、`elif` でつながず、独立した `if` を並べる
-
-```python
-# 良い例: 対象外を先に抜け、本筋を浅いインデントに置く
-def check_terraform(cmd: str, args: list[str]) -> str | None:
-    words = non_flags(args)
-    if not words:
-        return None
-    if words[0] in TERRAFORM_DENY:
-        return f"{cmd} {words[0]}"
-    if words[0] != TERRAFORM_STATE:
-        return None
-    if len(words) < TERRAFORM_STATE_WORDS:
-        return None
-    if words[1] in TERRAFORM_STATE_DENY:
-        return f"{cmd} {TERRAFORM_STATE} {words[1]}"
-    return None
-
-
-# 悪い例: elif と else で入れ子が深くなる
-def check_terraform_nested(cmd: str, args: list[str]) -> str | None:
-    words = non_flags(args)
-    if words:
-        if words[0] in TERRAFORM_DENY:
-            return f"{cmd} {words[0]}"
-        elif words[0] == TERRAFORM_STATE and len(words) > 1:
-            if words[1] in TERRAFORM_STATE_DENY:
-                return f"{cmd} {TERRAFORM_STATE} {words[1]}"
-            else:
-                return None
-    else:
-        return None
-    return None
-```
-
-`elif` を独立した `if` に書き換えるときの注意。
-
-- **前の分岐が `return` などで必ず抜けることを確かめる。** 抜けない分岐を独立した `if` にすると、両方の本体が実行されて動作が変わる。抜けない場合は、その部分を関数に切り出して `return` で抜ける形にする
-- 同じ値で分岐するだけの連鎖 (コマンド名ごとに別の関数を呼ぶ、など) は、値から処理への対応を名前付きの定数の辞書にしてもよい。読みやすいほうを選ぶ
-- 値を選ぶだけなら、条件式 (`x = a if cond else b`) のままでよい。無理に分けない
-- **ただし、条件式の片方が `None` や素通しで、実質が「対象外なら抜ける」になっているものは、早期 return にする**
-
-```python
-# 値を選ぶだけ: 条件式のままでよい
-return value if isinstance(value, str) else ""
-
-
-# 実質は早期 return: ガード節にする
-def check_shell_command(command: str | None, config: Config) -> str | None:
-    if command is None:
-        return None
-    return check_nested_command(command, config)
-```
-
-### 定数 (マジックナンバー・マジック文字列を使わない)
-
-**意味の書かれていない数値や文字列を、コードの中に直接書かない。** 名前付きの定数にし、何を表すかのコメントを付ける。
-
-- 比較や添字に使う数値 (`len(words) < 2`、`args[:2]`、`depth < 3`)、比較に使う文字列 (`"-c"`、`"--"`、`"release/"`)、コマンド名やオプション名のすべてが対象
-- 定数はファイルの先頭にまとめる (上の「構成」)
-- 何度も使わない値でも定数にする。名前が、その値が何を表すかの説明になる
-- ruff の `PLR2004` が、比較に使う名前の無い数値を見つける。文字列やほかの使い方は見つけないので、書く人が気を付ける
-
-```python
-# 良い例
-# シェルに文字列のコマンドを渡すオプション (bash -c '...')
-SHELL_COMMAND_OPTION = "-c"
-# bash -c の中の bash -c ... を追う深さの上限
-MAX_NESTED_DEPTH = 3
-
-# 悪い例
-if "-c" in args and depth < 3:
-    ...
-```
+- 定数には `Final` を付ける (`MAX_NESTED_DEPTH: Final = 3`)。集合は `frozenset` にする
+- ruff の `PLR2004` が、比較に使う名前の無い数値を見つける。文字列やほかの使い方は見つけないので、書く人が気を付ける (`common.md` の「定数」)
 
 ### 型注釈
 
@@ -388,16 +309,11 @@ if "-c" in args and depth < 3:
 - 文字列の組み立ては f-string を使う (`%` や `.format()` は使わない)
 - ファイルの読み書きは `Path.read_text(encoding="utf-8")` / `write_text(..., encoding="utf-8")` を使う。`encoding` を必ず付ける (上の「落ちない書き方」)
 
-### docstring とコメント
+### docstring
 
-- **ファイルの先頭の docstring に、そのスクリプトの全体を書く。** 読んだ人が、コードを読まずに何をするかが分かるようにする
-  - 何を検査するか、何を止めて何を通すか、どこから呼ばれるか、使い方 (スキルのスクリプトなら引数)
+- ファイルの先頭のコメント (`common.md` の「コメント」) は、モジュールの docstring に書く
+  - スキルのスクリプトなら、使い方 (引数) も書く
   - 例は `plugins/aws-guard/hooks/block-aws-changes.py` の先頭
-- コメントと docstring は日本語で書く
-- **コメントには「なぜそうするか」を書く。** 「何をしているか」はコードを読めば分かるので書かない
-  - 良い例: `# ヒアドキュメントの中身は命令ではないので除く`
-  - 悪い例: `# リストに追加する`
-- 既存のコードの文体 (「〜する」の常体) に合わせる
 
 ## 静的検査
 
@@ -423,7 +339,7 @@ if "-c" in args and depth < 3:
 - **ruff format は、Markdown の中の Python のコード例 (言語を `python` と書いたコードブロック) も整形の対象にする。** 規約やドキュメントにコード例を書いたときも、同じ検査を通す
 - コンパイルと実行権限の検査は、git が知っているファイル (`git ls-files`) だけを見る。新しく作ったファイルは、`git add` してから流す
 - ruff のルールを外す (`ignore`) のは、誤検知だと確かめたものだけにする。`pyproject.toml` に、ルールごとの理由をコメントで書く
-- `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く
+- `# noqa` や `# type: ignore` で指摘を黙らせない。直せない理由があるときだけ使い、同じ行にその理由をコメントで書く (`common.md` の「決まりを外すとき」)
 - **ruff と mypy の版は `scripts/check-python.sh` の先頭だけで持つ。** 版は Renovate が上げる。手で上げるときも、そこだけを変える (`github/dependencies.md`)
 
 ## テスト
@@ -468,5 +384,5 @@ echo "終了コード: $?"
 | gh-flow    | stdout の JSON (`Verdict` を `emit()` で書く) |
 | aws-guard  | 終了コード 2 と stderr                        |
 
-- **新しく書くコードは、この規約に従う。** 新しい hook は gh-flow の形にする
-- 既存のコードを、頼まれていないのに書き直さない。規約に合わない箇所を見つけたら、そのファイルを別の理由で変更するときに、変更する箇所の周りで直す
+- **新しく書く hook は gh-flow の形にする**
+- 既存のコードの扱いは `common.md` の「既存のコードについて」に従う
