@@ -90,7 +90,7 @@ broken = sys.argv[2]
 
 
 def fail(payload):
-    raise RuntimeError("テストのために落とす")
+    raise RuntimeError("テストのために落とす\\x1b[31m\\n2 行目")
 
 
 def replace(runs):
@@ -245,6 +245,10 @@ class CheckEntryTest(ProjectTestCase):
         run = self.run_broken(SESSION_URL_CHECK, payload)
         self.assertEqual((run.returncode, run.stdout), (EXIT_SUCCESS, "{}\n"))
         self.assertIn(BROKEN_ERROR, run.stderr)
+        # 例外の文言の ESC と改行は、エスケープして 1 行で書く
+        self.assertNotIn("\x1b", run.stderr)
+        self.assertEqual(run.stderr.count("\n"), 1)
+        self.assertIn("\\x1b[31m\\n2 行目", run.stderr)
 
     def test_deny_decision(self) -> None:
         self.assertEqual(gh_flow_decision(self.run_entry(bash_payload(ALL_BAD_COMMAND))), DENY)

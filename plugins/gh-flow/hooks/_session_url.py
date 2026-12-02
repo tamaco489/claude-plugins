@@ -4,6 +4,7 @@
 hook の入口 (check.py) が、これらのツールのときに呼ぶ。判定 (Verdict) を返すだけで、出力はしない。
 コマンド本体 (ヒアドキュメントを含む) に加え、--body-file / -F / --file= / -F body=@ で渡したファイルの中身も見る。
 コマンド置換・リダイレクト・パイプで渡した本文や、cd した先の相対パスは追わない。
+ファイルは通常のファイルだけを、先頭の MAX_FILE_BYTES バイトまで読む (デバイスや FIFO で hook が止まらないため)。
 含まれていれば止める判定を返し、やり直させる。
 """
 
@@ -51,6 +52,10 @@ OPTION_VALUE_SEPARATOR: Final = "="
 FIELD_FILE_SEPARATOR: Final = "=@"
 # 標準入力を表すパス。中身はここでは読めない
 STDIN_PATH: Final = "-"
+# 渡したファイルから読む上限 (バイト)。GitHub の本文の上限 (65536 文字。UTF-8 で 4 バイトの文字だけでも
+# 256 KiB) より大きく取る。
+# 大きなファイルを全部読んで hook を遅くしないため
+MAX_FILE_BYTES: Final = 1024 * 1024
 
 # GitHub MCP のツールの名前の始まり
 GITHUB_MCP_PREFIX: Final = "mcp__github__"
@@ -100,10 +105,19 @@ def referenced_files(command: str) -> list[str]:
 
 
 def file_contains(path: str, text: str) -> bool:
-    """ファイルに text が含まれるかを返す。読めないファイルは含まないものとする"""
+    """ファイルの先頭 MAX_FILE_BYTES バイトに text が含まれるかを返す
+
+    通常のファイルでないもの (/dev/zero のようなデバイス、FIFO、ディレクトリ) と、読めないファイルは
+    含まないものとする。デバイスは読み終わらず、FIFO は書く側が現れるまで開くところで止まるため。
+    UTF-8 として正しくないファイルも、バイト列のまま探す。
+    """
     try:
-        return text in Path(path).expanduser().read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError, ValueError):
+        file = Path(path).expanduser()
+        if not file.is_file():
+            return False
+        with file.open("rb") as stream:
+            return text.encode("utf-8") in stream.read(MAX_FILE_BYTES)
+    except (OSError, ValueError):
         return False
 
 

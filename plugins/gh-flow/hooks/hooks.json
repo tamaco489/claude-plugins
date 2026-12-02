@@ -7,6 +7,7 @@
           {
             "type": "command",
             "command": "python3 -E -s \"${CLAUDE_PLUGIN_ROOT}/hooks/check.py\"",
+            "timeout": 10,
             "statusMessage": "コミット・Issue・PR の規約とセッション URL を検査中"
           }
         ]
@@ -17,6 +18,7 @@
           {
             "type": "command",
             "command": "python3 -E -s \"${CLAUDE_PLUGIN_ROOT}/hooks/check.py\"",
+            "timeout": 10,
             "statusMessage": "GitHub に書き込む内容の規約とセッション URL を検査中"
           }
         ]

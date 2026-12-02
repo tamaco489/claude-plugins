@@ -251,7 +251,8 @@ def read_payload() -> HookInput | None:
     use_utf8_output()
     try:
         payload = json.loads(sys.stdin.buffer.read())
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    # RecursionError: [ を何十万も並べたような、深く入れ子にした JSON
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return None
     return payload if is_hook_input(payload) else None
 
@@ -584,6 +585,9 @@ GIT_COMMAND: Final = "git"
 GIT_CURRENT_BRANCH_ARGS: Final = ("rev-parse", "--abbrev-ref", "HEAD")
 # git の応答を待つ上限 (秒)。hook は Bash を実行するたびに動くので、長く待たせない
 GIT_TIMEOUT_SECONDS: Final = 5
+# git の出力の文字コード。ロケールに頼らず UTF-8 で読み、正しくないバイトは surrogate にして落ちないようにする
+GIT_OUTPUT_ENCODING: Final = "utf-8"
+GIT_OUTPUT_ERRORS: Final = "surrogateescape"
 
 
 def current_branch() -> str:
@@ -601,7 +605,8 @@ def current_branch() -> str:
         out = subprocess.run(
             [git, *GIT_CURRENT_BRANCH_ARGS],
             capture_output=True,
-            text=True,
+            encoding=GIT_OUTPUT_ENCODING,
+            errors=GIT_OUTPUT_ERRORS,
             timeout=GIT_TIMEOUT_SECONDS,
             # 失敗は例外にせず、下の returncode で見る
             check=False,

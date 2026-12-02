@@ -17,7 +17,7 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 | `terraform` / `tofu`    | `apply` `destroy` `import` `taint` `untaint` `force-unlock`、`state rm/mv/push/replace-provider`   | `init` `plan` `fmt` `validate` `output` `show` `state list` など      |
 | `cdk` / `sam`           | `cdk deploy/destroy/bootstrap`、`sam deploy/delete/sync`                                           | `cdk diff` `cdk synth` など                                           |
 | `aws` CLI               | 読み取り以外のすべて                                                                               | `describe-*` `list-*` `get-*` などの読み取り                          |
-| `docker`                | `docker push`                                                                                      | それ以外                                                              |
+| `docker`                | `docker push`、`docker image push` (`--context` `-H` などのグローバルオプションの後ろも見る)       | それ以外                                                              |
 | AWS MCP の `run_script` | `call_boto3` の読み取り以外の操作、`operation_name` を文字列で書いていないもの、`aws_mcp` のヘルパ | `Describe*` `List*` `Get*` などの読み取り、`aws_mcp.search_functions` |
 | 設定で指定したもの      | `just` のレシピ、スクリプト                                                                        | —                                                                     |
 
@@ -50,6 +50,8 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 - 中身が変数やコマンドの結果のもの: `eval "$CMD"`、`bash -c "$CMD"`、`` `which terraform` apply ``
 - パイプやファイルでシェルに渡すもの: `echo 'terraform apply' | bash`、`cat <<EOF | sh`、`bash script.sh` の中身
 - 上の表と前置きの一覧にない、ほかのコマンドを実行するツール: `watch`、`env -S '…'`、`ssh` など
+- AWS の SDK を直接呼ぶプログラム: `python3 -c "import boto3; …"`、`node -e '…'` など (AWS MCP の `run_script` だけは中身を調べる)
+- `docker push` と `docker image push` 以外の形でイメージを送るもの: `docker buildx build --push`、`docker compose push` など
 - クォートしていない heredoc (`<<EOF`) の本文の中のコマンド置換
 - 4 段以上の入れ子
 
@@ -60,7 +62,7 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 | `hooks/block-aws-changes.py` | hook の入口。`python3 -E -s` で起動し、`_aws_guard.py` を読んで呼ぶだけ |
 | `hooks/_aws_guard.py`        | 検査の本体 (上の「止めるもの・通すもの」)                               |
 
-止めるときは、止めた操作を stderr に書き、終了コード 2 で終わる。
+止めるときは、止めた操作を stderr に書き、終了コード 2 で終わる。止めた操作は、制御文字 (ESC、改行など) をエスケープし、クォートで囲んで書く。
 
 ## プロジェクトの設定
 

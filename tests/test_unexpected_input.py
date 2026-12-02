@@ -43,6 +43,9 @@ from _support import (
     tool_payload,
 )
 
+# 入れ子の深さ。json.loads が RecursionError を出す (Python の再帰の上限 1000 を十分に超える)
+DEEP_JSON_DEPTH: Final = 200_000
+
 # 標準入力に渡す、検査できない入力。どの hook でも通す
 UNREADABLE_STDIN: Final[tuple[bytes, ...]] = (
     b"",
@@ -56,6 +59,10 @@ UNREADABLE_STDIN: Final[tuple[bytes, ...]] = (
     encode_payload({"tool_name": "Bash", "tool_input": "git commit -m bad"}),
     encode_payload({"tool_name": "Bash", "tool_input": ["terraform apply"]}),
     encode_payload({"tool_name": "Bash", "tool_input": None}),
+    # 深く入れ子にした JSON。閉じていないものと、閉じたもの、辞書の値の中にあるもの
+    b"[" * DEEP_JSON_DEPTH,
+    b"[" * DEEP_JSON_DEPTH + b"]" * DEEP_JSON_DEPTH,
+    b'{"tool_name": "Bash", "tool_input": {"command": ' + b"[" * DEEP_JSON_DEPTH + b"]" * DEEP_JSON_DEPTH + b"}}",
 )
 
 # 辞書だが、値が想定外の入力。落ちずに通す
@@ -109,6 +116,14 @@ GH_FLOW_LONG_COMMIT: Final = "git commit -m '#1 feat: {}{} (repo)' -m '本文を
 UNDECODABLE_ARG: Final = b"\xe5\xad\x98\xff.md"
 # 落ちたときに stderr に出る語
 TRACEBACK_MARKER: Final = b"Traceback"
+
+# 日本語を含むブランチ名。gh-flow は gh pr create に --head が無ければ、git から今のブランチ名を読む
+JAPANESE_BRANCH: Final = "feature/issue-1/日本語"
+# --head を付けない gh pr create
+PR_WITHOUT_HEAD: Final = "gh pr create --title x --body y"
+# 一時的なリポジトリの git の設定。署名と、このリポジトリの pre-commit を使わない
+GIT_ISOLATION: Final = ("-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+GIT_IDENTITY: Final = ("-c", "user.name=test", "-c", "user.email=test@example.com")
 
 # 日本語の名前のディレクトリ。プラグインをここに置き、ロケールが ASCII の Linux で __file__ を surrogate にする
 JAPANESE_DIR_NAME: Final = "日本語のディレクトリ"
@@ -240,6 +255,21 @@ class AsciiLocaleTest(ProjectTestCase):
         )
         self.assertEqual(failed.returncode, EXIT_FAILURE)
         self.assertIn("存在しない.md", failed.stderr)
+
+    def test_gh_flow_japanese_branch(self) -> None:
+        """git の出力 (日本語のブランチ名) を、ロケールに頼らず UTF-8 で読み、検査が落ちずに止める"""
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("git がありません")
+        env = child_env(self.project, None, ())
+        for args in (
+            ("init", "--quiet", f"--initial-branch={JAPANESE_BRANCH}"),
+            (*GIT_IDENTITY, "commit", "--quiet", "--allow-empty", "--no-verify", "-m", "init"),
+        ):
+            subprocess.run([git, *GIT_ISOLATION, *args], cwd=self.project, env=env, check=True)
+        returncode, stdout, stderr = self.run_ascii(GH_FLOW_HOOK, bash_payload(PR_WITHOUT_HEAD))
+        self.assertEqual((returncode, stderr), (EXIT_SUCCESS, ""))
+        self.assertIn(repr(JAPANESE_BRANCH), deny_reason(json.loads(stdout)) or "")
 
     def test_gh_flow_in_japanese_dir(self) -> None:
         """日本語のディレクトリに入れたプラグインでも、止める文言に規約のパスを書ける

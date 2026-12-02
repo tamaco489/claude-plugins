@@ -69,7 +69,7 @@ def run_isolated(run: Check, payload: HookInput) -> Verdict:
     except Exception as error:  # noqa: BLE001 -- 検査どうしを隔離し、1 つの検査の不具合でほかの検査を止めないため
         print(
             f"gh-flow: 検査 {run.__module__}.{run.__qualname__} が例外で落ちたため、通すものとして扱います: "
-            f"{type(error).__name__}: {error}",
+            f"{type(error).__name__}: {str(error)!r}",
             file=sys.stderr,
         )
         return ALLOW

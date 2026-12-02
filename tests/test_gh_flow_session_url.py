@@ -4,6 +4,7 @@ git commit / gh pr / gh issue / gh api のコマンドと、GitHub に書き込�
 Claude のセッション URL が含まれていれば止める。--body-file などで渡したファイルの中身も見る。
 """
 
+import os
 import unittest
 from pathlib import Path
 from typing import Final
@@ -24,6 +25,11 @@ SESSION_URL: Final = "https://claude.ai/code/session_01AbCdEf"
 # プロジェクトに置くファイル: URL を含むもの、含まないもの
 WITH_URL: Final = "with-url.md"
 WITHOUT_URL: Final = "without-url.md"
+
+# 渡したファイルから読む上限 (バイト。_session_url.py の MAX_FILE_BYTES と同じ)。これより後ろの URL は見ない
+MAX_FILE_BYTES: Final = 1024 * 1024
+# 名前付きパイプ。書く側がいないので、開くと止まる
+FIFO: Final = "body.fifo"
 
 # Bash のコマンド。ファイルの相対パスは、hook のカレントディレクトリ (プロジェクトのルート) から読む
 BASH_CASES: Final = (
@@ -48,6 +54,10 @@ BASH_CASES: Final = (
     # 読めないファイルと標準入力は、含まないものとする
     ("gh pr create --title x --body-file missing.md", ALLOW),
     ("gh pr create --title x --body-file -", ALLOW),
+    # 通常のファイルでないもの (読み終わらないデバイス、ディレクトリ) は読まない
+    ("gh pr create --title x --body-file /dev/zero", ALLOW),
+    ("gh api repos/o/r/issues -F body=@/dev/zero", ALLOW),
+    ("gh pr create --title x --body-file .", ALLOW),
     # gh api の -F key=value はファイルではない
     (f"gh api repos/o/r/issues -F title={WITH_URL}", ALLOW),
     ("git commit -m '#1 feat: x (repo)' -m 本文", ALLOW),
@@ -91,6 +101,27 @@ class SessionUrlTest(ProjectTestCase):
         """絶対パスで渡したファイルも読む"""
         command = f"gh pr create --title x --body-file {self.project / WITH_URL}"
         self.assertEqual(self.decision(bash_payload(command)), DENY)
+
+    def test_fifo(self) -> None:
+        """名前付きパイプは開かずに通す (開くと、書く側が現れるまで hook が止まる)"""
+        os.mkfifo(self.project / FIFO)
+        for command in (f"gh pr create --title x --body-file {FIFO}", f"gh api repos/o/r/issues -F body=@{FIFO}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(bash_payload(command)), ALLOW)
+
+    def test_file_size_limit(self) -> None:
+        """先頭の MAX_FILE_BYTES バイトの中の URL だけを見る"""
+        cases = (
+            ("near.md", b"x" * (MAX_FILE_BYTES - len(SESSION_URL)) + SESSION_URL.encode(), DENY),
+            ("far.md", b"x" * MAX_FILE_BYTES + SESSION_URL.encode(), ALLOW),
+            # UTF-8 として正しくないファイルも、バイト列のまま探す
+            ("latin1.md", b"\xff\xfe " + SESSION_URL.encode(), DENY),
+        )
+        for name, content, expected in cases:
+            with self.subTest(name=name):
+                self.write_file(self.project, Path(name), content)
+                command = f"gh pr create --title x --body-file {name}"
+                self.assertEqual(self.decision(bash_payload(command)), expected)
 
     def test_mcp(self) -> None:
         for tool, args, expected in MCP_CASES:
