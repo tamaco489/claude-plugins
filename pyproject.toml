@@ -4,6 +4,8 @@
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# git worktree (エージェントや別のセッションの作業場所) の中の、作業途中のコードを検査しない
+extend-exclude = [".claude/worktrees"]
 
 [tool.ruff.lint]
 # T20 (print の禁止) は入れない。hook は判定の JSON を stdout に print する

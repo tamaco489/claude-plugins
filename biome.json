@@ -4,11 +4,16 @@
     "includes": [
       "plugins/**/*.ts",
       "plugins/**/*.tsx",
-      "!plugins/*/.claude-plugin/types"
+      "!plugins/*/.claude-plugin/types",
+      "!!**/.claude/worktrees"
     ]
   },
-  "formatter": { "enabled": false },
-  "assist": { "enabled": false },
+  "formatter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
   "linter": {
     "rules": {
       "preset": "recommended",
@@ -22,7 +27,9 @@
           "options": {
             "conventions": [
               {
-                "selector": { "kind": "objectLiteralProperty" },
+                "selector": {
+                  "kind": "objectLiteralProperty"
+                },
                 "formats": ["camelCase", "snake_case"]
               }
             ]
@@ -38,13 +45,20 @@
       "complexity": {
         "noExcessiveCognitiveComplexity": {
           "level": "error",
-          "options": { "maxAllowedComplexity": 15 }
+          "options": {
+            "maxAllowedComplexity": 15
+          }
         }
       },
       "nursery": {
         "noFloatingPromises": "error",
         "noImpliedEval": "error",
-        "noExcessiveNestedBlocks": { "level": "error", "options": { "max": 3 } }
+        "noExcessiveNestedBlocks": {
+          "level": "error",
+          "options": {
+            "max": 3
+          }
+        }
       }
     }
   }
