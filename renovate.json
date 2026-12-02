@@ -15,6 +15,14 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n[A-Z_]+=\"(?<currentValue>[^\"]+)\""
       ]
+    },
+    {
+      "customType": "regex",
+      "description": ".github/workflows/ci-mods.yaml の、# renovate: の注釈を付けた版の変数 (Claude Code)",
+      "managerFilePatterns": ["/^\\.github/workflows/ci-mods\\.yaml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*[A-Z_]+: (?<currentValue>\\S+)"
+      ]
     }
   ],
   "packageRules": [

@@ -1,0 +1,36 @@
+name: ci-mods
+
+# mod (TypeScript の hooks module を持つプラグイン) を検査する。
+# 検査の中身は scripts/check-mods.sh にあり、git の pre-commit (.githooks/) と共有している
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 検査に使う Claude Code の版。mod の API は版で変わるため固定する
+  # renovate: datasource=npm depName=@anthropic-ai/claude-code
+  CLAUDE_CODE_VERSION: 2.1.334
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: check
+        run: scripts/check-mods.sh

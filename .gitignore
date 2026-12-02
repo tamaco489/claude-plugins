@@ -1,4 +1,6 @@
 tmp/
+# mod を読み込むと、Claude Code が型の宣言をここに置く
+plugins/*/.claude-plugin/types/
 __pycache__/
 .mypy_cache/
 .ruff_cache/

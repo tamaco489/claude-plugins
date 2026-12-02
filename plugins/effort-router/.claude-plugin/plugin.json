@@ -1,0 +1,47 @@
+{
+  "name": "effort-router",
+  "description": "モデルは固定したまま、プロンプトと直近の会話からメインの会話のエフォート (low〜xhigh) をターンごとに自動で決める mod",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "judgeModel": {
+      "type": "string",
+      "title": "判定に使うモデル",
+      "description": "エフォートを判定する小さなモデル。エイリアス (haiku など) かモデル ID",
+      "default": "haiku"
+    },
+    "maxLevel": {
+      "type": "string",
+      "title": "自動で選ぶエフォートの上限",
+      "description": "指定や判定がこれを超えたら、これに下げる。max は自動では選ばない",
+      "default": "xhigh",
+      "options": ["low", "medium", "high", "xhigh"]
+    },
+    "shortPromptChars": {
+      "type": "number",
+      "title": "短いプロンプトとみなす文字数",
+      "description": "これ以下の長さのプロンプトだけ、判定が low なら low に下げる",
+      "default": 120,
+      "min": 1
+    },
+    "judgeTimeoutMs": {
+      "type": "number",
+      "title": "判定を待つ上限 (ミリ秒)",
+      "description": "超えたら、エフォートを変えずに進める",
+      "default": 4000,
+      "min": 500,
+      "max": 30000
+    },
+    "statusLine": {
+      "type": "boolean",
+      "title": "ステータスラインに表示する",
+      "description": "ステータスラインの 1 行目の末尾に、今のエフォートと理由を足す",
+      "default": true
+    },
+    "log": {
+      "type": "boolean",
+      "title": "ログを会話に出す",
+      "description": "判定の結果と、エフォートを書き換えたときのキャッシュの読み書きを、会話に薄い字で出す",
+      "default": true
+    }
+  }
+}

@@ -10,6 +10,7 @@ claude --plugin-dir ~/src/github.com/tamaco489/claude-plugins/plugins/<名前>
 
 - `/plugin install` では試さない (`plugin/design.md`)
 - hook の振る舞いは、`tests/` の回帰テストで確かめる。Claude Code を起動しなくても、入力の JSON を標準入力に渡して確かめられる (`code/python.md` の「テスト」)
+- mod の振る舞いは、`claude plugin test plugins/<名前>` で確かめる (`code/mod.md` の「テスト」)
 
 ## マニフェストの検査
 

@@ -16,8 +16,8 @@
 
 ## コミットの前の検査
 
-`git commit` の前に、git の pre-commit フック (`.githooks/pre-commit`) が CI と同じ検査 (`scripts/check-python.sh`) を流す。
-`.py`・`.md`・`pyproject.toml` を含まない commit では検査しない。
+`git commit` の前に、git の pre-commit フック (`.githooks/pre-commit`) が CI と同じ検査 (`scripts/check-python.sh`、mod を変えたときは `scripts/check-mods.sh`) を流す。
+Python の検査は `.py`・`.md`・`pyproject.toml` を、mod の検査は `plugins/` の `.ts`・`.tsx`・`hooks.json`・`plugin.json` を含む commit だけで流す。
 
 **clone したあとに 1 回だけ、フックを有効にする。** git はフックの場所をリポジトリに含めないため、clone ごとに必要になる。
 

@@ -1,6 +1,7 @@
 {
   "enabledPlugins": {
     "gh-flow@tamaco489": false,
-    "aws-guard@tamaco489": false
+    "aws-guard@tamaco489": false,
+    "effort-router@tamaco489": false
   }
 }
