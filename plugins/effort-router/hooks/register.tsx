@@ -7,13 +7,19 @@
  * 流れ:
  *   prompt.submit  プロンプトでレベルの指定や丁寧さの指示があれば、それで決める。
  *                  無ければ、プロンプトと直近の会話の抜粋を小さなモデル (既定は haiku) に判定させる。
+ *                  ただし、覚えたセッションのエフォートが書き換えの対象外 (max、数値、無し) なら、
+ *                  判定役を呼ばずに「何も変えない」計画にする (どうせ turn.step が書き換えないため)。
+ *                  まだ見ていない (セッションの最初、/effort の直後) ときは呼ぶ。
  *                  決めた計画を `$.state` の待ちの列に置いてから、プロンプトを通す。
  *                  列は前の値から作るので、必ず update で書く ($.state.get は 1 回の dispatch の中で
  *                  同じ時点を読むため、get と set に分けると、並んだ dispatch の書き込みを消す)
  *   turn.start     始まったターンの計画を列から取り出し、そのターンの判定として `$.state` に置く
  *                  (結び付け方は turns.ts の先頭)
  *   turn.step      ターンのすべてのステップで、そのターンの判定のエフォートに書き換える。
- *                  最初のステップで、ステータスラインの表示を書く
+ *                  最初のステップで、ステータスラインの表示を書き、書き換える前のエフォートを
+ *                  セッションのエフォートとして `$.state` に覚える (スラッシュコマンドのターンなどは除く。turns.ts)
+ *   command.run    /effort と /model を見たら、覚えたセッションのエフォートを「まだ見ていない」に戻す。
+ *                  変えた直後のプロンプトが、古い値で判定役を飛ばさないようにするため
  *   ui.render      ステータスライン (settings の statusLine の出力) の 1 行目の末尾に、今のエフォートを足す。
  *                  設定の statusLine が false なら登録しない
  *
@@ -23,7 +29,9 @@
  *   - スラッシュコマンドのターン。スキルの frontmatter の effort を優先する
  *   - メタのプロンプト (e.isMeta) と、どのプロンプトとも結び付かないターン。何も動いていないときの
  *     メタのプロンプトは「何もしない」計画を列に置き、前の計画がそのターンに使われないようにする
- *   - セッションのエフォートが max か数値のとき、エフォートが無いとき (エフォートを取らないモデルなど)
+ *   - セッションのエフォートが max か数値のとき、エフォートが無いとき (エフォートを取らないモデルなど)。
+ *     このときは判定役も呼ばない。ただし設定ファイルや Remote Control の端末から途中で変えたときは、
+ *     次のターンの最初のステップで覚え直すまで、1 ターン遅れて効く
  * 利用者以外から来たプロンプト (タスクの通知など) は、判定せず、利用者の直前の判定を引き継ぐ。
  *
  * 失敗したとき (判定役のエラー、時間切れ、返答が読めない、hook の例外) は何も変えずに通す。
@@ -36,9 +44,15 @@ import type {
   PromptSubmitInput,
   Register,
   TurnUsage,
+  UiLogSink,
 } from "claude-code";
 import { atom, read, update } from "claude-code";
-import type { EffortBand, PendingPlan, TurnPlan } from "../types";
+import type {
+  EffortBand,
+  ObservedEffort,
+  PendingPlan,
+  TurnPlan,
+} from "../types";
 import type { Config, Decision, Judgement, Level } from "./policy";
 import {
   buildExcerpt,
@@ -59,8 +73,13 @@ import {
   decisionFor,
   discard,
   enqueue,
+  observedFrom,
+  observesEffort,
+  observesTurn,
+  pinnedSessionEffort,
   resolveTurn,
   sameBand,
+  sameObserved,
   statusLineWith,
   stepLevel,
   withJudgeTime,
@@ -73,6 +92,11 @@ const JUDGE_MAX_TOKENS = 200;
 const JUDGE_EFFORT = "low";
 /** ログに出す、エラーの文の上限 (UTF-16 の単位) */
 const ERROR_CHARS = 200;
+/**
+ * セッションのエフォートを変えうるスラッシュコマンド (スラッシュを除いた名前)。見たら、覚えたセッションのエフォートを忘れる。
+ * /model は、モデル (エフォートを取るか) と、選ぶ画面のエフォートを変えうる
+ */
+const FORGET_COMMANDS = ["effort", "model"] as const;
 
 // 利用者が自分で打ったプロンプトの出どころ。これ以外は判定せず、直前の判定を引き継ぐ
 const USER_ORIGINS: ReadonlySet<PromptOrigin["kind"]> = new Set([
@@ -90,6 +114,8 @@ const NO_JUDGEMENT = "none";
 const JUDGE_LABEL = "judge:";
 const JUDGE_FAILED_LABEL = "judge failed:";
 const JUDGE_SKIPPED = "judge skipped";
+/** セッションのエフォートが対象外で、判定役を呼ばなかったときの頭の語 */
+const SESSION_LABEL = "session:";
 const MS_UNIT = "ms";
 const ARROW = "→";
 const DOT = "·";
@@ -103,6 +129,12 @@ const CACHE_READ_LABEL = "cache read";
 const CACHE_WRITE_LABEL = "write";
 /** 何もしない判定 */
 const UNTOUCHED: Decision = { kind: "keep", note: "" };
+/** セッションのエフォートを、まだ見ていない */
+const UNSEEN: ObservedEffort = { seen: false };
+/** 会話に出すログ */
+const TRANSCRIPT: UiLogSink = "transcript";
+/** debug log だけに出すログ */
+const DEBUG: UiLogSink = "debug";
 
 // `$.state` の値。値の形を変えたら shape の名前も変える (古いコードが書いた値を「無い」と読ませるため)
 const BAND_REF = { plugin: "effort-router", key: "band" } as const;
@@ -112,18 +144,27 @@ const PENDING_REF = { plugin: "effort-router", key: "pending" } as const;
 const PENDING_SHAPE = "pending-1";
 const pending = atom(PENDING_REF, [], { shape: PENDING_SHAPE });
 const TURN_REF = { plugin: "effort-router", key: "turn" } as const;
-const TURN_SHAPE = "turn-1";
+const TURN_SHAPE = "turn-2";
 const turn = atom(TURN_REF, null, { shape: TURN_SHAPE });
 const CARRIED_REF = { plugin: "effort-router", key: "carried" } as const;
 const CARRIED_SHAPE = "carried-1";
 const carried = atom(CARRIED_REF, null, { shape: CARRIED_SHAPE });
+const SESSION_REF = { plugin: "effort-router", key: "session" } as const;
+const SESSION_SHAPE = "session-1";
+const session = atom(SESSION_REF, UNSEEN, { shape: SESSION_SHAPE });
 
 type Dollar = EngineInterface;
 
-/** プロンプトから決めた計画と、ログに出す文 (無ければ null) */
+/** ログに出す文と、出す先 */
+interface PlanLog {
+  readonly text: string;
+  readonly to: UiLogSink;
+}
+
+/** プロンプトから決めた計画と、ログ (無ければ null) */
 interface Planned {
   readonly plan: TurnPlan;
-  readonly log: string | null;
+  readonly log: PlanLog | null;
 }
 
 /** 判定役に聞いた結果 */
@@ -205,6 +246,11 @@ function quickLog(decision: Decision): string {
   return `${TAG} ${source}: ${resultText(decision)} ${DOT} ${JUDGE_SKIPPED}`;
 }
 
+/** セッションのエフォートが対象外で、判定役を呼ばなかったときのログ ("[effort-router] session: max · judge skipped") */
+function pinnedLog(sessionEffort: string): string {
+  return `${TAG} ${SESSION_LABEL} ${sessionEffort} ${DOT} ${JUDGE_SKIPPED}`;
+}
+
 /** 判定役の呼び出しが例外になったときのログ */
 function judgeFailedLog(error: unknown): string {
   return `${TAG} ${JUDGE_FAILED_LABEL} ${errorText(error)}`;
@@ -214,6 +260,16 @@ function judgeFailedLog(error: unknown): string {
 function hookFailedLog(isCalled: boolean): string {
   const when = isCalled ? FAILED_AFTER_ENTERED : FAILED_PASSED_THROUGH;
   return `${TAG} ${HOOK_FAILED} ${when}`;
+}
+
+/** 会話に出すログ */
+function transcriptLog(text: string): PlanLog {
+  return { text, to: TRANSCRIPT };
+}
+
+/** debug log だけに出すログ */
+function debugLog(text: string): PlanLog {
+  return { text, to: DEBUG };
 }
 
 /** ターンの途中で打ったプロンプトのログには、今のターンが変わったと読めないよう印を付ける */
@@ -244,13 +300,19 @@ async function planFor(
   }
   // レベルの指定や丁寧さの指示があれば、判定役に聞かずに決める
   const quick = quickDecision(prompt.text, config);
-  if (quick) return { plan: quick, log: quickLog(quick) };
+  if (quick) return { plan: quick, log: transcriptLog(quickLog(quick)) };
+  // セッションのエフォートが書き換えの対象外なら、判定役を呼んでも turn.step が書き換えない。
+  // 待ち時間と費用だけがかかるので呼ばない。毎ターン出るので debug log にだけ残す
+  const pinned = pinnedSessionEffort(await read($, session));
+  if (pinned !== null) {
+    return { plan: UNTOUCHED, log: debugLog(pinnedLog(pinned)) };
+  }
   try {
     const judged = await judge($, prompt, config, signal);
-    return { plan: judged.decision, log: judgedLog(judged) };
+    return { plan: judged.decision, log: transcriptLog(judgedLog(judged)) };
   } catch (error) {
     // 送る前に拒まれた (使えないモデルなど) ときだけ例外になる。何も変えずに進める
-    return { plan: UNTOUCHED, log: judgeFailedLog(error) };
+    return { plan: UNTOUCHED, log: transcriptLog(judgeFailedLog(error)) };
   }
 }
 
@@ -282,8 +344,24 @@ async function startTurn(
   });
   await $.state.set(TURN_REF, {
     shape: TURN_SHAPE,
-    value: { turnId, decision },
+    value: { turnId, decision, observesEffort: observesEffort(claimed.plan) },
   });
+}
+
+/** 最初のステップの、書き換える前のエフォートを、セッションのエフォートとして覚える。変わらなければ書かない */
+async function observeEffort(
+  $: Dollar,
+  sessionEffort: SessionEffort,
+): Promise<void> {
+  const observed = observedFrom(sessionEffort);
+  if (sameObserved(await read($, session), observed)) return;
+  await $.state.set(SESSION_REF, { shape: SESSION_SHAPE, value: observed });
+}
+
+/** 覚えたセッションのエフォートを忘れる (/effort で変えたとき)。もう忘れていれば書かない */
+async function forgetEffort($: Dollar): Promise<void> {
+  if (sameObserved(await read($, session), UNSEEN)) return;
+  await $.state.set(SESSION_REF, { shape: SESSION_SHAPE, value: UNSEEN });
 }
 
 /** ターンの最初のステップで、ステータスラインの表示を書く。変わらなければ書かない */
@@ -312,7 +390,7 @@ export const register: Register = (on, options) => {
     if (entered.drop !== undefined) await discardPlan($, e.text);
     // プロンプトが会話に入る前に書いたログは、プロンプトより上に置かれて見落としやすい。入った後に書く
     if (config.log && planned.log !== null) {
-      $.ui.log(promptLog(planned.log, isMidTurn));
+      $.ui.log(promptLog(planned.log.text, isMidTurn), { to: planned.log.to });
     }
     return entered;
   }).catch(($, e, next) => {
@@ -327,17 +405,28 @@ export const register: Register = (on, options) => {
     return next(e);
   });
 
+  on("command.run", { command: FORGET_COMMANDS }, async ($, e, next) => {
+    const result = await next(e);
+    await forgetEffort($);
+    return result;
+  });
+
   on("turn.step", async function* ($, e, next) {
     if (e.agentId !== undefined) return yield* next(e);
-    const decision = decisionFor(await read($, turn), e.turnId);
+    const current = await read($, turn);
+    const decision = decisionFor(current, e.turnId);
     if (e.index === 0) await showBand($, decision, e.effort);
+    // 最初のステップの e.effort は、このプラグインがまだ書き換えていない、セッションの値
+    if (e.index === 0 && observesTurn(current, e.turnId)) {
+      await observeEffort($, e.effort);
+    }
     const level = stepLevel(decision, e.effort);
     if (level === null) return yield* next(e);
 
     const result = yield* next({ ...e, effort: level });
     // 書き換えた最初のステップで、キャッシュが読めたかを残す。read が 0 で write が大きければ外れている
     if (config.log && e.index === 0 && result.usage !== null) {
-      $.ui.log(cacheLog(level, result.usage), { to: "debug" });
+      $.ui.log(cacheLog(level, result.usage), { to: DEBUG });
     }
     return result;
   });

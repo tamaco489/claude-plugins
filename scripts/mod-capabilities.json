@@ -9,7 +9,13 @@
       "state.set",
       "ui.log"
     ],
-    "events": ["prompt.submit", "turn.start", "turn.step", "ui.render"],
+    "events": [
+      "command.run",
+      "prompt.submit",
+      "turn.start",
+      "turn.step",
+      "ui.render"
+    ],
     "env": [],
     "hosts": [],
     "registers": []

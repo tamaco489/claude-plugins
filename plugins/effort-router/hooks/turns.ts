@@ -3,9 +3,12 @@
  * `$` も入出力も持たない純粋な関数だけを置く。状態の読み書きは register.tsx が行う。
  *
  * 流れ:
- *   prompt.submit  プロンプトごとの計画 (TurnPlan) を enqueue で待ちの列に入れる
- *   turn.start     claim で、始まったターンの計画を列から取り出し、resolveTurn で判定にする
- *   turn.step      stepLevel で、そのステップを書き換えるレベルを決める。最初のステップで bandFor の表示を出す
+ *   prompt.submit  pinnedSessionEffort で、覚えたセッションのエフォートが書き換えの対象外なら、判定役を呼ばない。
+ *                  決めた計画 (TurnPlan) を enqueue で待ちの列に入れる
+ *   turn.start     claim で、始まったターンの計画を列から取り出し、resolveTurn で判定にする。
+ *                  observesEffort で、そのターンでセッションのエフォートを覚えるかを決める
+ *   turn.step      stepLevel で、そのステップを書き換えるレベルを決める。最初のステップで bandFor の表示を出し、
+ *                  observesTurn が真なら、observedFrom でセッションのエフォートを覚える
  *
  * プロンプトとターンの結び付け:
  *   - ほかのターンが動いていないときに打ったプロンプト (prompt.submit の turnId が無い) は、
@@ -21,6 +24,7 @@ import type {
   CarriedLevel,
   CurrentTurn,
   EffortBand,
+  ObservedEffort,
   PendingPlan,
   TurnPlan,
 } from "../types";
@@ -149,6 +153,49 @@ export function resolveTurn(
 function carriedDecision(carried: CarriedLevel | null): Decision {
   if (carried === null) return { kind: "keep", note: "" };
   return { kind: "set", ...carried, note: NOTE_CARRIED };
+}
+
+/**
+ * そのターンの最初のステップのエフォートを、セッションのエフォートとして読むか。
+ * スラッシュコマンドとメタのプロンプトのターン (skip) は、スキルの frontmatter の effort で
+ * 動きうるので読まない。どのプロンプトとも結び付かないターン (null) も、何で動いているか分からないので読まない
+ */
+export function observesEffort(plan: TurnPlan | null): boolean {
+  if (plan === null) return false;
+  return plan.kind !== "skip";
+}
+
+/** このターンの最初のステップで、セッションのエフォートを読むか */
+export function observesTurn(
+  turn: CurrentTurn | null,
+  turnId: string,
+): boolean {
+  if (turn === null) return false;
+  if (turn.turnId !== turnId) return false;
+  return turn.observesEffort;
+}
+
+/** 最初のステップで見たエフォートを、覚える値にする */
+export function observedFrom(effort: SessionEffort): ObservedEffort {
+  return { seen: true, effort: effort ?? null };
+}
+
+/** 2 つの覚えた値が同じか。同じなら書かない */
+export function sameObserved(a: ObservedEffort, b: ObservedEffort): boolean {
+  if (!a.seen) return !b.seen;
+  if (!b.seen) return false;
+  return a.effort === b.effort;
+}
+
+/**
+ * 覚えたセッションのエフォートが書き換えの対象外 (max、数値、無し) なら、その表示 ("max"、"default")。
+ * 書き換えうる (low〜xhigh) か、まだ見ていないなら null (判定役を呼ぶ)
+ */
+export function pinnedSessionEffort(observed: ObservedEffort): string | null {
+  if (!observed.seen) return null;
+  if (observed.effort === null) return SESSION_DEFAULT;
+  if (!isSessionPinned(observed.effort)) return null;
+  return String(observed.effort);
 }
 
 /** セッションのエフォートを、人が意図して決めたもの (max か数値) として触らないか */
