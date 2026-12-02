@@ -7,6 +7,7 @@ hook は実際の使われ方と同じく、入力の JSON を標準入力に渡
 ファイル名が test で始まらないので、このファイル自体はテストとして集められない。
 """
 
+import http.client
 import importlib.util
 import json
 import os
@@ -392,6 +393,23 @@ class FakeResponse:
 
     def geturl(self) -> str:
         return self.url
+
+
+# 途中で切れた応答の、読めた部分と、残りのバイト数
+TRUNCATED_PARTIAL: Final = b'{"vu'
+TRUNCATED_REMAINING: Final = 100
+# TruncatedResponse が出す例外の文言。テストの期待値は、ここから組み立てる
+TRUNCATED_REASON: Final = str(http.client.IncompleteRead(TRUNCATED_PARTIAL, TRUNCATED_REMAINING))
+
+
+class TruncatedResponse(FakeResponse):
+    """本文が途中で切れた応答。read で http.client.IncompleteRead を出す (接続が途中で切れたとき)"""
+
+    def __init__(self) -> None:
+        super().__init__(TRUNCATED_PARTIAL)
+
+    def read(self, size: int = -1) -> bytes:
+        raise http.client.IncompleteRead(TRUNCATED_PARTIAL, TRUNCATED_REMAINING)
 
 
 def refuse_network(*args: object, **kwargs: object) -> None:

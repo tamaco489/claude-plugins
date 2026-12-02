@@ -14,7 +14,10 @@ scripts/check-python-vulns.py (CI の Python) と scripts/check-npm-vulns.py (CI
   - Issue の本文を GitHub の上限に収める処理
   - GitHub Actions の出力 (GITHUB_OUTPUT) への件数の書き込み
   - 標準出力と標準エラーを、ロケールに頼らず UTF-8 で書けるようにする処理 (configure_output)
-  - 調べられなかったときの、Issue の本文にする報告 (failure_report)
+  - 調べられなかったとして扱う例外の一覧 (FETCH_ERRORS)
+  - 調べられなかったときの、Issue の本文にする報告 (failure_report) と、標準エラーに書く 1 行 (failure_log_line)
+    標準エラーに書く 1 行は、外から来た値 (URL、版、応答) を含みうるので、切り詰めてから repr で書く。
+    制御文字 (ESC など) を Actions のログにそのまま出さないため
 
 OSV から来た文字列 (概要、ID) は、Issue の本文 (GitHub の Markdown) に入る。markdown_text で、次のようにして書く:
   - HTML (< > &) はエスケープする。<!-- で本文の残りが隠れる、タグで見た目が崩れる、などを防ぐ
@@ -27,6 +30,7 @@ OSV から来た文字列 (概要、ID) は、Issue の本文 (GitHub の Markdo
 """
 
 import html
+import http.client
 import io
 import json
 import os
@@ -97,6 +101,17 @@ TRUNCATED_NOTE: Final = (
 FAILURE_NOTE: Final = "脆弱性を調べられなかった。この週の結果は出ていない。理由を直すか、次の週の実行を待つ。"
 # 例外の文言が空のときに、理由の代わりに書く文言
 NO_REASON: Final = "(理由の文言が無い)"
+# 調べられなかったときに、標準エラーに書く行の始まり
+FAILURE_LOG_PREFIX: Final = "脆弱性を調べられませんでした"
+# 標準エラーに書く理由の長さの上限 (repr でエスケープする前の文字数)。長い応答の文言でログを埋めないため
+MAX_LOG_REASON_CHARS: Final = 500
+
+# 調べられなかったとして扱う例外。main が捕まえ、failure_report で知らせる
+#   - OSError: ファイルの読み書きと通信の失敗。urllib.error.URLError と HTTPError も、この派生
+#   - ValueError: 応答や設定の形の違い。json.JSONDecodeError と UnicodeDecodeError も、この派生
+#   - http.client.HTTPException: 応答が途中で切れた (IncompleteRead)、状態の行が読めない (BadStatusLine) など。
+#     OSError の派生ではないので、別に書く
+FETCH_ERRORS: Final = (OSError, ValueError, http.client.HTTPException)
 
 
 class OsvPackage(TypedDict):
@@ -347,8 +362,11 @@ def failure_report(title: str, error: Exception) -> str:
 
     workflow が、この本文で Issue を作る・コメントする。
     理由は外から来た値 (URL、版) を含むので、行ごとにエスケープする。
+    文言が空の例外 (RemoteDisconnected("") など) は、何が起きたかが分かるよう、例外の型の名前を添える。
+    型の名前はコードから来るので、エスケープしない。
     """
     reasons = [markdown_text(line) for line in map(single_line, str(error).splitlines()) if line]
+    no_reason = f"{type(error).__name__}: {NO_REASON}"
     lines = [
         f"## {title}",
         "",
@@ -356,9 +374,20 @@ def failure_report(title: str, error: Exception) -> str:
         "",
         "理由:",
         "",
-        *(f"- {reason}" for reason in reasons or [NO_REASON]),
+        *(f"- {reason}" for reason in reasons or [no_reason]),
     ]
     return fit_issue_body("\n".join(lines) + "\n")
+
+
+def failure_log_line(error: Exception) -> str:
+    """調べられなかったことを、標準エラーに書く 1 行にする
+
+    理由は外から来た値を含みうるので、MAX_LOG_REASON_CHARS 文字に切り詰めてから repr で書く。
+    repr は制御文字と改行をエスケープするので、端末やログの表示を崩さない。
+    例外の型の名前はコードから来るので、そのまま書く (文言が空でも、何が起きたかが分かるように)。
+    """
+    reason = truncate(str(error), MAX_LOG_REASON_CHARS)
+    return f"{FAILURE_LOG_PREFIX}: {type(error).__name__}: {reason!r}"
 
 
 def encoded_size(text: str) -> int:
