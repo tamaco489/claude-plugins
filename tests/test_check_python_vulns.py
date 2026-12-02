@@ -6,7 +6,6 @@ CVE で重複をまとめる、直るかの判定、Markdown の組み立て、�
 """
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -15,19 +14,26 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 from typing import Final
 from unittest import mock
 
-from _support import EXIT_FAILURE, EXIT_SUCCESS, VULNS_SCRIPT, ProjectTestCase
+from _support import (
+    EXIT_FAILURE,
+    EXIT_SUCCESS,
+    VULNS_SCRIPT,
+    FakeResponse,
+    NetworkFreeTestCase,
+    load_script_module,
+)
 
-# ファイル名にハイフンがあり import 文で読めないため、パスから読み込む
 MODULE_NAME: Final = "check_python_vulns"
 
 VERSION: Final = "3.12.16"
 LATEST_VERSION: Final = "3.12.18"
 COMMIT: Final = "0123456789abcdef0123456789abcdef01234567"
 GITHUB_OUTPUT_ENV: Final = "GITHUB_OUTPUT"
+# GitHub の Issue の本文の上限 (文字数)。コードの定数を使わず、GitHub の値をそのまま書く
+GITHUB_BODY_LIMIT: Final = 65536
 # 脆弱性のリンクの始まり
 OSV_PAGE: Final = "https://osv.dev/vulnerability/"
 
@@ -40,46 +46,10 @@ NO_CVE_VULN: Final = {"id": "PYSEC-2026-9", "summary": "CVE の無い脆弱性"}
 TWO_CVE_VULN: Final = {"id": "PSF-2026-2", "aliases": ["CVE-2026-0003", "CVE-2026-0002"], "summary": "2 つの CVE"}
 
 
-def load_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(MODULE_NAME, VULNS_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"読み込めません: {VULNS_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+vulns = load_script_module(MODULE_NAME, VULNS_SCRIPT)
 
 
-vulns = load_module()
-
-
-class FakeResponse:
-    """urlopen が返す応答の代わり。with で使い、read で本文を返す"""
-
-    def __init__(self, body: object) -> None:
-        self.body = json.dumps(body).encode()
-
-    def __enter__(self) -> "FakeResponse":
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self.body
-
-
-def refuse_network(*args: object, **kwargs: object) -> None:
-    """テストの中で、差し替えていない通信が呼ばれたら失敗にする"""
-    raise AssertionError(f"テストの中で通信しようとしました: {args}")
-
-
-class VulnsTestCase(ProjectTestCase):
-    def setUp(self) -> None:
-        # 差し替え忘れで本当に通信しないよう、urlopen を常に失敗させる
-        self.enterContext(mock.patch.object(urllib.request, "urlopen", refuse_network))
-
-
-class GroupByCveTest(VulnsTestCase):
+class GroupByCveTest(NetworkFreeTestCase):
     def test_merge_aliases(self) -> None:
         grouped = vulns.group_by_cve([PSF_VULN, CVE_VULN, NO_CVE_VULN, TWO_CVE_VULN])
         self.assertEqual(sorted(grouped), ["CVE-2026-0001", "CVE-2026-0002", "PYSEC-2026-9"])
@@ -99,14 +69,8 @@ class GroupByCveTest(VulnsTestCase):
         self.assertEqual(list(grouped), [""])
         self.assertEqual(grouped[""].summary, "")
 
-    def test_first_line(self) -> None:
-        cases = (("\n  \n  a  \nb", "a"), ("", ""), ("\n\n", ""))
-        for text, expected in cases:
-            with self.subTest(text=text):
-                self.assertEqual(vulns.first_line(text), expected)
 
-
-class FixStatusTest(VulnsTestCase):
+class FixStatusTest(NetworkFreeTestCase):
     def test_fix_status(self) -> None:
         latest = vulns.group_by_cve([CVE_VULN])
         cases = (
@@ -117,14 +81,14 @@ class FixStatusTest(VulnsTestCase):
         )
         for key, upgradable, expected in cases:
             with self.subTest(key=key, upgradable=upgradable):
-                self.assertEqual(vulns.fix_status(key, latest, upgradable), expected)
+                self.assertEqual(vulns.fix_status(key, latest, upgradable=upgradable), expected)
 
     def test_closing_note(self) -> None:
-        self.assertIn(LATEST_VERSION, vulns.closing_note(LATEST_VERSION, True))
-        self.assertIn("修正版のリリースを待つ", vulns.closing_note(VERSION, False))
+        self.assertIn(LATEST_VERSION, vulns.closing_note(LATEST_VERSION, upgradable=True))
+        self.assertIn("修正版のリリースを待つ", vulns.closing_note(VERSION, upgradable=False))
 
 
-class RenderMarkdownTest(VulnsTestCase):
+class RenderMarkdownTest(NetworkFreeTestCase):
     def test_no_vulnerabilities(self) -> None:
         text = vulns.render_markdown(VERSION, {}, LATEST_VERSION, {})
         self.assertIn(f"`{VERSION}`", text)
@@ -155,7 +119,7 @@ class RenderMarkdownTest(VulnsTestCase):
         self.assertIn("修正版のリリースを待つ", text)
 
 
-class ReadVersionTest(VulnsTestCase):
+class ReadVersionTest(NetworkFreeTestCase):
     def test_repository_script(self) -> None:
         """リポジトリの scripts/check-python.sh から、パッチ版まで書いた版を読める"""
         self.assertRegex(vulns.read_min_python(), r"^3\.12\.\d+$")
@@ -197,8 +161,45 @@ class ReadVersionTest(VulnsTestCase):
         with mock.patch.object(vulns, "http_get", mock.Mock(return_value=b"[]")):
             self.assertEqual(vulns.latest_patch_version(VERSION), VERSION)
 
+    def test_invalid_refs(self) -> None:
+        """matching-refs の応答の形が違えば、最新のパッチ版を見落とさないよう ValueError にする"""
+        cases: tuple[object, ...] = ({}, None, "refs", [None], ["refs/tags/v3.12.18"], [{"ref": 1}], [{"ref": None}])
+        for body in cases:
+            fake = mock.Mock(return_value=json.dumps(body).encode())
+            with (
+                self.subTest(body=body),
+                mock.patch.object(vulns, "http_get", fake),
+                self.assertRaisesRegex(ValueError, "matching-refs"),
+            ):
+                vulns.latest_patch_version(VERSION)
 
-class QueryOsvTest(VulnsTestCase):
+
+class HttpGetTest(NetworkFreeTestCase):
+    def test_headers(self) -> None:
+        """GitHub の API には、Accept とトークンを付けて、共有の open_url で送る"""
+        fake = mock.Mock(return_value=FakeResponse([]))
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "secret"}),
+            mock.patch.object(urllib.request.OpenerDirector, "open", fake),
+        ):
+            self.assertEqual(vulns.http_get("https://api.github.com/x", "application/json"), b"[]")
+        request = fake.call_args.args[0]
+        self.assertEqual(request.get_header("Accept"), "application/json")
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_not_https(self) -> None:
+        """https でない URL と、https でない応答は使わない (open_url を通っていること)"""
+        with self.assertRaisesRegex(ValueError, "https://"):
+            vulns.http_get("http://api.github.com/x", "application/json")
+        fake = mock.Mock(return_value=FakeResponse([], url="http://api.github.com/x"))
+        with (
+            mock.patch.object(urllib.request.OpenerDirector, "open", fake),
+            self.assertRaisesRegex(ValueError, "https://"),
+        ):
+            vulns.http_get("https://api.github.com/x", "application/json")
+
+
+class QueryOsvTest(NetworkFreeTestCase):
     def test_pages(self) -> None:
         """next_page_token があれば、続きのページも問い合わせる"""
         pages = [
@@ -206,17 +207,17 @@ class QueryOsvTest(VulnsTestCase):
             FakeResponse({"vulns": [CVE_VULN]}),
         ]
         fake = mock.Mock(side_effect=pages)
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(urllib.request.OpenerDirector, "open", fake):
             self.assertEqual(vulns.query_osv(COMMIT), [PSF_VULN, CVE_VULN])
         queries = [json.loads(call.args[0].data) for call in fake.call_args_list]
         self.assertEqual(queries, [{"commit": COMMIT}, {"commit": COMMIT, "page_token": "page-2"}])
 
     def test_empty(self) -> None:
-        with mock.patch.object(urllib.request, "urlopen", mock.Mock(return_value=FakeResponse({}))):
+        with mock.patch.object(urllib.request.OpenerDirector, "open", mock.Mock(return_value=FakeResponse({}))):
             self.assertEqual(vulns.query_osv(COMMIT), [])
 
 
-class MainTest(VulnsTestCase):
+class MainTest(NetworkFreeTestCase):
     def run_main(self, query: Callable[[str], list[object]], latest: str) -> tuple[int, str, str]:
         """GitHub と OSV の呼び出しを差し替えて main を流し、終了コードと stdout、stderr を返す
 
@@ -251,6 +252,14 @@ class MainTest(VulnsTestCase):
             code, stdout, _ = self.run_main({VERSION: []}.__getitem__, VERSION)
         self.assertEqual(code, EXIT_SUCCESS)
         self.assertIn("既知の脆弱性はありません。", stdout)
+
+    def test_issue_body_limit(self) -> None:
+        """脆弱性が多くても、出力を Issue の本文の上限に収める"""
+        many: list[object] = [{"id": f"PYSEC-{index:04d}", "summary": "長い概要 " * 100} for index in range(1000)]
+        code, stdout, _ = self.run_main({VERSION: many}.__getitem__, VERSION)
+        self.assertEqual(code, EXIT_SUCCESS)
+        self.assertLessEqual(len(stdout.encode()), GITHUB_BODY_LIMIT)
+        self.assertIn("ここから後を省いた", stdout)
 
     def test_network_error(self) -> None:
         """通信に失敗したら、終了コード 1 で理由を stderr に書く"""

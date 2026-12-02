@@ -199,3 +199,34 @@ type Decision =
 
 - `async` の関数の Promise は、必ず `await` するか `return` する。投げっぱなしにしない (失敗が誰にも届かない)
 - 待つ外部の呼び出しには、時間の上限を付ける (`performance.md`、`mod.md` の「性能」)
+
+## 静的検査
+
+TypeScript の書き方は、`scripts/check-mods.sh` の中の次の 2 つで確かめる (mod の検査の全体は `mod.md` の「検査」)。道具の版はスクリプトの先頭だけで持ち、Renovate が上げる (`github/dependencies.md`)。
+
+| 検査 | 道具     | 設定                                                 |
+| ---- | -------- | ---------------------------------------------------- |
+| lint | Biome    | 直下の `biome.json`                                  |
+| 整形 | prettier | 設定ファイルは置かない (既定のまま。Markdown と同じ) |
+
+- **lint に Biome を使うのは、型の宣言が無くても同じ結果になるため。** CI では `claude-code` の型の宣言を置く公式の方法が無く、型の宣言に頼る道具 (ESLint の typescript-eslint の型を使うルール) は CI で使えない。Biome は `npx` で版を固定して動き、package.json が要らない
+- 整形がずれていたら `npx prettier@<版> --write "<ファイル>"` で直す (版は `scripts/check-mods.sh` の先頭)
+- VS Code で `biome.json` を開くと、「スキーマを読み込めません。信頼されていません」と警告が出ることがある。VS Code のユーザー設定の `json.schemaDownload.trustedDomains` に `https://biomejs.dev/` を `true` で足すと消える。エディタの設定なので、リポジトリには入れない (検査には影響しない)
+- `biome.json` で有効にしている主なルールと、規約の対応
+
+| 規約                                       | Biome のルール                                         |
+| ------------------------------------------ | ------------------------------------------------------ |
+| `else` を使わない (`common.md`)            | `style/noUselessElse`                                  |
+| 入れ子を浅く (`common.md`)                 | `nursery/noExcessiveNestedBlocks` (3 段まで)           |
+| 関数を小さく (`common.md`)                 | `complexity/noExcessiveCognitiveComplexity` (15 まで)  |
+| マジックナンバー (`common.md`)             | `style/noMagicNumbers` (数値だけ。文字列は人が見る)    |
+| 定数・変数の名前                           | `style/useNamingConvention`                            |
+| `any` と `!` を使わない                    | `suspicious/noExplicitAny`、`style/noNonNullAssertion` |
+| `const` を既定に                           | `style/useConst`                                       |
+| 文字列からコードを作らない (`security.md`) | `security/noGlobalEval`、`nursery/noImpliedEval`       |
+| Promise を投げっぱなしにしない             | `nursery/noFloatingPromises`                           |
+
+- `nursery` のルールは、Biome の版で振る舞いが変わりうる。版を上げるときに、指摘が増えていないかを確かめる
+- Biome で止められないもの (型アサーション `as`、マジック文字列、`Object.assign` に外の値を混ぜる、`new RegExp` に外の値を渡す) は、レビュー (`mod-reviewer`、`code-reviewer`) で見る
+- 指摘を `// biome-ignore` で黙らせるときは、理由を同じコメントに書く (`common.md` の「決まりを外すとき」)
+- `tsc` で厳しさのオプションを足した検査 (`noUnusedLocals` など) は、型の宣言が置かれる手元でだけ流せる。プラグインの `tsconfig.json` に書いておき、エディタで見る

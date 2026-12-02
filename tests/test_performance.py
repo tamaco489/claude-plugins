@@ -1,10 +1,14 @@
 """以前に、入力の長さの 2 乗以上で遅かった入力 (数十〜数百 KB) が、極端に遅くならないことのテスト
 
 hook は Bash を実行するたびに動くため、遅いと Claude の作業全体が止まる (aws-guard は 10 秒で打ち切られる)。
+scripts/check-npm-vulns.py の、注釈と版の変数を読む正規表現もここで測る (読むのはリポジトリのファイルだが、
+書き誤りで長い行ができても、週に 1 回の検査が止まらないようにする)。
 環境で揺れても落ちないよう、比例しているかではなく、上限 (TIME_LIMIT_SECONDS) 以内に終わることだけを確かめる。
 2 乗で遅くなる処理なら、この長さの入力では上限を大きく超える。
 """
 
+import contextlib
+import time
 import unittest
 from typing import Final
 
@@ -14,15 +18,19 @@ from _support import (
     EXIT_SUCCESS,
     GH_FLOW_HOOK,
     LABELS_PATH,
+    NPM_VULNS_SCRIPT,
     READ_LABELS_SCRIPT,
     ProjectTestCase,
     Run,
     aws_guard_decision,
     bash_payload,
     gh_flow_decision,
+    load_script_module,
     run_hook,
     run_script,
 )
+
+npm_vulns = load_script_module("check_npm_vulns_performance", NPM_VULNS_SCRIPT)
 
 # 1 回の実行 (プロセスの起動を含む) の上限 (秒)。通常は 0.1 秒ほどで終わる
 TIME_LIMIT_SECONDS: Final = 5.0
@@ -89,6 +97,24 @@ SLOW_LABEL_LINES: Final = {
     "many short rows": "| `repo` | `#ffffff` |   |\n" * REPEAT,
 }
 
+NPM_ANNOTATION: Final = "# renovate: datasource=npm depName=prettier"
+# 注釈と版の変数の正規表現 (Renovate と同じもの) と、読めない注釈を探す処理が遅くなりやすい入力
+# (空白や区切りの長い並び、閉じていないクォート)。どれも版の変数として読めず ValueError になるか、何も読まない
+SLOW_ANNOTATIONS: Final = {
+    "spaces after depName": f'{NPM_ANNOTATION}{" " * LONG_REPEAT}x\nX_VERSION="1.0.0"',
+    "spaces in datasource": f"# renovate: datasource={'a' * LONG_REPEAT} \n" * 2,
+    "long depName without newline": f"{NPM_ANNOTATION}{'a' * LONG_REPEAT}",
+    "unclosed shell quote": f'{NPM_ANNOTATION}\nX_VERSION="{"1" * LONG_REPEAT}',
+    "many unclosed shell quotes": f'{NPM_ANNOTATION}\nX_VERSION="1\n' * REPEAT,
+    "unclosed shell quotes without the end": f'{NPM_ANNOTATION}\nX_VERSION="' + f"1\n{NPM_ANNOTATION}\n" * REPEAT,
+    "yaml spaces": f"{NPM_ANNOTATION}\nX_VERSION:{' ' * LONG_REPEAT}1{' ' * LONG_REPEAT}2",
+    "long variable": f"{NPM_ANNOTATION}\n{'A' * LONG_REPEAT}",
+    "blank lines after annotation": f"{NPM_ANNOTATION}" + "\n \t" * LONG_REPEAT,
+    "annotations on one line": f"{NPM_ANNOTATION} " * REPEAT,
+    "many annotations": f"{NPM_ANNOTATION}\n" * LONG_REPEAT,
+    "spaces before annotation": " " * LONG_REPEAT + "#",
+}
+
 # 規約に合うコミット。ラベルの表を読むところまで進ませる
 GOOD_COMMIT: Final = "git commit -m '#1 feat: 検査を足す (repo)' -m '本文'"
 
@@ -127,6 +153,20 @@ class PerformanceTest(ProjectTestCase):
                 result = run_script(READ_LABELS_SCRIPT, args=[str(labels)], cwd=self.project)
                 self.assertIn(result.returncode, (EXIT_SUCCESS, EXIT_FAILURE), result.stderr)
                 self.assert_fast(name, result)
+
+
+class NpmAnnotationPerformanceTest(unittest.TestCase):
+    def test_slow_inputs(self) -> None:
+        """注釈と版の変数を読む処理が、長い入力で極端に遅くならない (シェルと YAML の両方の形で読む)"""
+        patterns = {"shell": npm_vulns.SHELL_VERSION_ANNOTATION, "yaml": npm_vulns.YAML_VERSION_ANNOTATION}
+        for name, text in SLOW_ANNOTATIONS.items():
+            for form, pattern in patterns.items():
+                with self.subTest(name=name, form=form):
+                    start = time.perf_counter()
+                    with contextlib.suppress(ValueError):
+                        npm_vulns.parse_annotations("x", text, pattern)
+                    elapsed = time.perf_counter() - start
+                    self.assertLess(elapsed, TIME_LIMIT_SECONDS, f"{name} ({form}): {elapsed:.2f} 秒")
 
 
 if __name__ == "__main__":
