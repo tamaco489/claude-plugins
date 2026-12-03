@@ -5,7 +5,8 @@
     - terraform / tofu: apply / destroy / import / taint / untaint / force-unlock
     - terraform / tofu の state: rm / mv / push / replace-provider
     - cdk: deploy / destroy / bootstrap、sam: deploy / delete / sync
-    - docker push / docker image push (--context / -H などの値を取るグローバルオプションは、値と合わせて読み飛ばす)
+    - docker push / docker image push
+      (--context / -H / -Dc などの値を取るグローバルオプションは、値と合わせて読み飛ばす)
     - aws CLI のうち、読み取り (describe / list / get など) 以外の操作
     - プロジェクトの設定 (.claude/aws-guard.json) で指定した just のレシピとスクリプト
 
@@ -36,8 +37,8 @@
 AWS の SDK を直接呼ぶプログラム (python3 -c "import boto3; ..." など) は、判断できないので通す
 
 入力が JSON として読めない、または想定外の形なら、検査せずに通す。
-止めるときは、止めた操作 (制御文字をエスケープした形) と、ユーザーに実行を依頼することを stderr に書き、
-終了コード 2 を返す。
+止めるときは、止めた操作 (上限の長さで切り、制御文字をエスケープした形) と、
+ユーザーに実行を依頼することを stderr に書き、終了コード 2 を返す。
 
 hooks.json から `python3 -E -s` で起動する。本体は _aws_guard.py にあり、このファイルは読んで呼ぶだけにする。
 import されるモジュールはバイトコード (.pyc) が使われ、毎回ソースからコンパイルしなくて済むため。

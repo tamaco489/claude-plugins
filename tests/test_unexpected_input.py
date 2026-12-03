@@ -95,8 +95,17 @@ ENCODING_PROBE_PATH: Final = Path("encoding_probe.py")
 # 文字コードの名前に含まれていてはいけない語 (utf-8、UTF8 など)
 UTF_MARKER: Final = "utf"
 
-# 辞書でない・JSON でない・UTF-8 でない設定ファイル
-BROKEN_CONFIGS: Final[tuple[str | bytes, ...]] = ("[]", '"x"', "null", "{broken", b"\xff\xfe", b'{"k": "\x80"}')
+# 辞書でない・JSON でない・UTF-8 でない・深く入れ子にした (json.loads が RecursionError を出す) 設定ファイル
+BROKEN_CONFIGS: Final[tuple[str | bytes, ...]] = (
+    "[]",
+    '"x"',
+    "null",
+    "{broken",
+    b"\xff\xfe",
+    b'{"k": "\x80"}',
+    "[" * DEEP_JSON_DEPTH,
+    '{"k": ' + "[" * DEEP_JSON_DEPTH + "]" * DEEP_JSON_DEPTH + "}",
+)
 
 # 日本語を含む、規約に合わないコミット
 JAPANESE_BAD_COMMIT: Final = "git commit -m '#1 feat: 日本語の件名 (未定義)' -m '本文を書く。'"

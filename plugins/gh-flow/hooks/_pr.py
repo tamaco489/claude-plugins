@@ -31,7 +31,9 @@ from _github_rules import (
     gh_args,
     gh_create_pattern,
     project_dir,
+    quote_value,
     release_branch_enabled,
+    shell_command,
     text_value,
 )
 
@@ -65,11 +67,12 @@ def check_release_pr(title: str, body: str | None, base: str) -> Verdict:
     """リリースブランチから main への PR (リリース PR) を検査する"""
     if not RELEASE.match(title):
         return deny(
-            f"リリース PR のタイトルが規約に合っていません: {title!r}\n  形式: [Release] [識別子] <タイトル>",
+            f"リリース PR のタイトルが規約に合っていません: {quote_value(title)}\n"
+            "  形式: [Release] [識別子] <タイトル>",
             RULES,
         )
     if base and base != MAIN_BRANCH:
-        return deny(f"リリース PR の base は main にしてください: {base!r}", RULES)
+        return deny(f"リリース PR の base は main にしてください: {quote_value(base)}", RULES)
     return check_body(body, HEADINGS_RELEASE, RULES)
 
 
@@ -77,7 +80,7 @@ def check_sub_pr(title: str, body: str | None, base: str) -> Verdict:
     """サブ Issue のブランチからリリースブランチへの PR (サブ PR) を検査する"""
     if not SUB.match(title):
         return deny(
-            f"サブ PR のタイトルが規約に合っていません: {title!r}\n"
+            f"サブ PR のタイトルが規約に合っていません: {quote_value(title)}\n"
             f"  形式: [sub] [識別子] <タイトル> (識別子はリリース PR と揃える)",
             RULES,
         )
@@ -90,7 +93,7 @@ def check_single_pr(title: str, body: str | None) -> Verdict:
     """単体 Issue の PR を検査する"""
     if not SINGLE.match(title):
         return deny(
-            f"PR のタイトルが規約に合っていません: {title!r}\n  形式: [issue-<番号>] [変更種別] <タイトル>",
+            f"PR のタイトルが規約に合っていません: {quote_value(title)}\n  形式: [issue-<番号>] [変更種別] <タイトル>",
             RULES,
         )
     return check_body(body, HEADINGS_OTHER, RULES)
@@ -100,7 +103,7 @@ def check_pr(title: str, body: str | None, head: str, base: str, root: Path) -> 
     """PR のブランチ名、タイトル、base、本文を検査する。body が None なら本文は検査しない"""
     if head and not BRANCH.match(head):
         return deny(
-            f"ブランチ名が規約に合っていません: {head!r}\n"
+            f"ブランチ名が規約に合っていません: {quote_value(head)}\n"
             f"  形式: <種別>/<main-issue|sub-issue|issue>-<番号>/<内容>\n"
             f"  例: release/main-issue-12/setup, feature/sub-issue-13/buf-init",
             RULES,
@@ -111,7 +114,7 @@ def check_pr(title: str, body: str | None, head: str, base: str, root: Path) -> 
 
     if (is_release or is_sub) and not release_branch_enabled(root):
         return deny(
-            f"このプロジェクトはリリースブランチを使いません (.claude/gh-flow.json): {head!r}\n"
+            f"このプロジェクトはリリースブランチを使いません (.claude/gh-flow.json): {quote_value(head)}\n"
             f"  サブ Issue も単体 Issue と同じ形式にしてください。\n"
             f"  ブランチ: <種別>/issue-<サブ Issue の番号>/<内容> (base: main)\n"
             f"  タイトル: [issue-<番号>] [変更種別] <タイトル>",
@@ -152,5 +155,5 @@ def check(payload: HookInput) -> Verdict:
     if tool == CREATE_PR_TOOL:
         return check_create_pull_request(args, project_dir(payload))
     if tool == BASH_TOOL:
-        return check_gh_pr_create(text_value(args, "command"), project_dir(payload))
+        return check_gh_pr_create(shell_command(args), project_dir(payload))
     return ALLOW

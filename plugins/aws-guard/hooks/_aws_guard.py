@@ -37,6 +37,12 @@ OUTPUT_ENCODING: Final = "utf-8"
 # どの surrogate も \udcff のような文字にして書く backslashreplace にする
 OUTPUT_ERRORS: Final = "backslashreplace"
 
+# 文言に入れる外の値 (利用者のコマンドの語、例外の文言など) の長さの上限 (文字数)。
+# repr で制御文字はエスケープできるが、巨大な値がそのまま端末や Claude の文脈を埋めないよう、先に切る
+MAX_QUOTED_CHARS: Final = 200
+# 上限で切ったことを示す、repr の後ろに付ける印
+TRUNCATED_MARK: Final = "…"
+
 # 入力の tool_name: Bash のコマンドを実行するツールと、AWS MCP の Python を実行するツール (mcp__<サーバ>__run_script)
 BASH_TOOL: Final = "Bash"
 RUN_SCRIPT_TOOL_SUFFIX: Final = "run_script"
@@ -92,6 +98,13 @@ DOCKER_PUSH_WORDS: Final = 2
 DOCKER_VALUE_OPTIONS: Final = frozenset(
     {"--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
 )
+# 上の値を取るオプションのうち、1 文字のもの (-c、-H、-l) の文字。短いオプションの束 (-Dc) の中で探す
+DOCKER_VALUE_SHORT_CHARS: Final = frozenset("cHl")
+# docker の長いオプションの始まり。これで始まらない `-Dc` は、短いオプションの束 (-D -c) として読む
+DOCKER_LONG_OPTION_PREFIX: Final = "--"
+# オプションの語だけのときと、値の語も合わせたときの、読み飛ばす語の数
+DOCKER_OPTION_WORDS: Final = 1
+DOCKER_OPTION_WITH_VALUE_WORDS: Final = 2
 # terraform state rm などの state
 TERRAFORM_STATE: Final = "state"
 # just のモジュールとレシピの区切り (infra::apply)
@@ -293,7 +306,9 @@ def load_config(root: Path) -> Config:
     """プロジェクトの設定を読む。無い、または読めない場合は空の設定を返す"""
     try:
         config = json.loads((root / CONFIG_PATH).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    # RecursionError: 深く入れ子にした JSON。ValueError の仲間ではないので、別に捕まえる。
+    # 読めない設定は、JSON として壊れているときと同じく、設定が無いものとして扱う
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return Config()
     # 辞書でない設定は、無い場合と同じに扱う
     if not isinstance(config, dict):
@@ -762,17 +777,35 @@ def check_just(args: list[str], recipes: frozenset[str]) -> str | None:
     return f"{JUST_COMMAND} {word}"
 
 
-def docker_subcommand(args: list[str]) -> list[str]:
-    """docker のグローバルオプション (とその値) を読み飛ばし、サブコマンドからの語を返す
+def docker_option_words(option: str) -> int:
+    """docker のグローバルオプションの語 1 つについて、値の語も合わせて読み飛ばす語の数を返す
 
-    --context=prod のように値を付けた形は 1 語、--context prod は 2 語として読み飛ばす。
+    --context=prod や -cprod のように値を付けた形は 1 語、--context prod は 2 語。
+    短いオプションの束 (`-Dc prod`) は、値を取るものが束の最後にあるときだけ、次の語が値になる。
+    束の途中にあれば、その後ろの文字が値になる (`-cDx` は -c の値が Dx)。
     """
+    if OPTION_VALUE_SEPARATOR in option:
+        return DOCKER_OPTION_WORDS
+    if option in DOCKER_VALUE_OPTIONS:
+        return DOCKER_OPTION_WITH_VALUE_WORDS
+    if option.startswith(DOCKER_LONG_OPTION_PREFIX):
+        return DOCKER_OPTION_WORDS
+    cluster = option.removeprefix(OPTION_PREFIX)
+    for index, char in enumerate(cluster):
+        if char not in DOCKER_VALUE_SHORT_CHARS:
+            continue
+        # 値を取るものの後ろに文字があれば、それが値
+        if index + 1 < len(cluster):
+            return DOCKER_OPTION_WORDS
+        return DOCKER_OPTION_WITH_VALUE_WORDS
+    return DOCKER_OPTION_WORDS
+
+
+def docker_subcommand(args: list[str]) -> list[str]:
+    """docker のグローバルオプション (とその値) を読み飛ばし、サブコマンドからの語を返す"""
     i = 0
     while i < len(args) and args[i].startswith(OPTION_PREFIX):
-        option = args[i]
-        i += 1
-        if option in DOCKER_VALUE_OPTIONS:
-            i += 1
+        i += docker_option_words(args[i])
     return args[i:]
 
 
@@ -966,6 +999,16 @@ def check(payload: HookInput) -> str | None:
     return None
 
 
+def quote_value(value: str) -> str:
+    """文言に入れる外の値を、MAX_QUOTED_CHARS 文字で切ってから repr にする (制御文字もエスケープする)
+
+    gh-flow の _github_rules.quote_value と同じもの (プラグイン同士でファイルを共有できないため、それぞれが持つ)。
+    """
+    if len(value) <= MAX_QUOTED_CHARS:
+        return repr(value)
+    return f"{value[:MAX_QUOTED_CHARS]!r}{TRUNCATED_MARK}"
+
+
 def main() -> int:
     payload = read_payload()
     if payload is None:
@@ -974,8 +1017,8 @@ def main() -> int:
     if not found:
         return EXIT_ALLOW
     print(
-        # 止めた操作には、利用者のコマンドの語 (ESC や改行を含みうる) が入るため、エスケープして書く
-        f"AWS を変更する操作は、ユーザーだけが実行する決まりです (aws-guard): {found!r}\n"
+        # 止めた操作には、利用者のコマンドの語 (ESC や改行を含み、長さに上限が無い) が入るため、切ってエスケープする
+        f"AWS を変更する操作は、ユーザーだけが実行する決まりです (aws-guard): {quote_value(found)}\n"
         "実行するコマンドをユーザーに伝え、実行を依頼してください。",
         file=sys.stderr,
     )

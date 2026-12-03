@@ -14,6 +14,10 @@ from _support import (
     AWS_GUARD_CONFIG_PATH,
     AWS_GUARD_HOOK,
     DENY,
+    LONG_VALUE_CHARS,
+    MAX_QUOTED_CHARS,
+    MAX_TRUNCATED_OUTPUT_CHARS,
+    TRUNCATED_MARK,
     ProjectTestCase,
     aws_guard_decision,
     bash_payload,
@@ -64,6 +68,12 @@ DENY_COMMANDS: Final = (
     "docker --config /tmp/cfg push img",
     "docker --tlsverify --tlscacert ca.pem --tlscert c.pem --tlskey k.pem -H tcp://h:2376 push img",
     "docker -D push img",
+    # 長いオプションは、短いオプションの束として読まない (--experimental の末尾の l を -l と読むと push を見落とす)
+    "docker --experimental push img",
+    # 短いオプションの束。最後の -c が値を取るので、次の語が値になる。束の後ろのオプションも読み飛ばす
+    "docker -Dc prod push img",
+    "docker -Dl debug -c prod push img",
+    "docker -Dcprod -l debug image push img",
     # aws CLI の読み取り以外
     "aws s3 rm s3://b/x",
     "aws s3 cp a s3://b/a",
@@ -169,6 +179,11 @@ ALLOW_COMMANDS: Final = (
     "docker -H tcp://h pull img",
     "docker -l debug image ls",
     "docker --config push build -t push .",
+    # 束の途中の -c は、後ろの文字 (push) が値。サブコマンドは pull
+    "docker -cpush pull img",
+    # 束の途中の -c は、後ろの文字 (prod) が値で、次の語は値ではない。サブコマンドは image ls
+    # (次の語も値として読み飛ばすと、ls push の push を docker push と取り違える)
+    "docker -cprod image ls push",
     # SDK から直接 AWS を呼ぶ Python は、中身を調べない (README の「止められないもの」)
     "python3 -c \"import boto3; boto3.client('s3').delete_object(Bucket='b', Key='k')\"",
     "aws s3 ls",
@@ -274,6 +289,9 @@ PARTIAL_CONFIGS: Final = (
     '{"deny_just_recipes": [null, {"x": 1}, "deploy"]}',
 )
 
+# 止める文言に入る、長い語を含むコマンドの前半。止めた操作は、これに長い語の先頭がつながった形になる
+TRUNCATED_COMMAND_HEAD: Final = "aws s3 rm"
+
 # 入れ子を調べる深さの上限。これより深い入れ子は調べずに通す
 MAX_NESTED_DEPTH: Final = 3
 # 落ちない・遅くならないことを確かめる、深い入れ子の段数
@@ -331,6 +349,16 @@ class AwsGuardTest(ProjectTestCase):
         self.assertIn("rm\\x1b[31mX\\nY", run.stderr)
         # 文言の改行は、決まった 2 行の間の 1 つと末尾だけ (値の改行がそのまま出ていない)
         self.assertEqual(run.stderr.count("\n"), DENY_MESSAGE_NEWLINES)
+
+    def test_deny_message_truncates_value(self) -> None:
+        """止める文言の、利用者のコマンドから来た値は、上限の長さで切ってから書く"""
+        run = run_hook(
+            AWS_GUARD_HOOK, bash_payload(f"{TRUNCATED_COMMAND_HEAD}{'x' * LONG_VALUE_CHARS}"), project=self.project
+        )
+        self.assertEqual(aws_guard_decision(run), DENY)
+        self.assertLess(len(run.stderr), MAX_TRUNCATED_OUTPUT_CHARS)
+        shown = f"{TRUNCATED_COMMAND_HEAD}{'x' * (MAX_QUOTED_CHARS - len(TRUNCATED_COMMAND_HEAD))}"
+        self.assertIn(f"{shown!r}{TRUNCATED_MARK}", run.stderr)
 
     def test_boto3(self) -> None:
         for code, expected in BOTO3_CASES:

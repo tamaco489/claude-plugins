@@ -24,6 +24,8 @@ from _github_rules import (
     deny,
     gh_args,
     gh_create_pattern,
+    quote_value,
+    shell_command,
     text_value,
 )
 
@@ -53,7 +55,7 @@ def check_sub_issue(title: str, body: str | None) -> Verdict:
     """親のある Issue (サブ Issue) のタイトルと本文を検査する"""
     if not SUB.match(title):
         return deny(
-            f"サブ Issue のタイトルが規約に合っていません: {title!r}\n"
+            f"サブ Issue のタイトルが規約に合っていません: {quote_value(title)}\n"
             f"  形式: [sub] [変更種別] <タイトル>\n"
             f"  変更種別: {', '.join(TYPES)}",
             RULES,
@@ -73,7 +75,7 @@ def check_issue(title: str, body: str | None, has_parent: bool) -> Verdict:
         return check_body(body, HEADINGS_SCOPED, RULES)
 
     return deny(
-        f"Issue のタイトルが規約に合っていません: {title!r}\n"
+        f"Issue のタイトルが規約に合っていません: {quote_value(title)}\n"
         f"  メイン: [main] [milestone-<番号>] <タイトル>\n"
         f"  サブ:   [sub] [変更種別] <タイトル>\n"
         f"  単体:   [変更種別] <タイトル>\n"
@@ -104,5 +106,5 @@ def check(payload: HookInput) -> Verdict:
     if tool == ISSUE_WRITE_TOOL:
         return check_issue_write(args)
     if tool == BASH_TOOL:
-        return check_gh_issue_create(text_value(args, "command"))
+        return check_gh_issue_create(shell_command(args))
     return ALLOW

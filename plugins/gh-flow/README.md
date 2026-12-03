@@ -40,6 +40,15 @@ hook の入口は `hooks/check.py` の 1 本で、`python3 -E -s` で起動す�
 | `mcp__github__create_pull_request`                                                       | PR、セッション URL                            |
 | そのほかの `mcp__github__*`、Mermaid Chart の `create_pr` / `create_issue` / `push_file` | セッション URL                                |
 
+### 止められないもの
+
+- `_session_url.py` は、渡したファイルの先頭の 1 MiB より後ろを見ない。1 MiB より後ろにあるセッション URL と、1 MiB の境目で途切れる URL は見落とす
+- hook が `hooks.json` の `timeout` (10 秒) を超えると、Claude Code は hook を打ち切り、ツールは止まらずに実行される ([Claude Code の hooks の Timeouts](https://code.claude.com/docs/en/hooks#timeouts))
+- `_commit_message.py` は、ヒアドキュメントの開始 (`<<EOF`) を、クォートを見ずに探す。`-m` のメッセージに `<<EOF` のような文字列を書き、後ろのコマンドに同じ区切りの語のヒアドキュメントがあると、その本文をメッセージと取り違えることがある
+- `_commit_message.py` は、ヒアストリングやパイプで標準入力に渡したメッセージ (`git commit -F - <<< 'bad'`、`echo bad | git commit -F -`) と、ファイルで渡したメッセージ (`-F m.txt`) を検査しない
+- `_commit_message.py` は、git commit より前のヒアドキュメントからパイプで渡したメッセージ (`cat <<EOF | git commit -F -`) を検査しない
+- `_commit_message.py` は、1 つの `-m` にヒアドキュメントと地の文を混ぜた形 (`-m "bad $(cat <<'EOF' ...)"`) では、値の全体をヒアドキュメントの本文として検査する (地の文は見ない)
+
 ## プロジェクト側に置かれるもの
 
 | ファイル                                                   | 中身                                                               |
