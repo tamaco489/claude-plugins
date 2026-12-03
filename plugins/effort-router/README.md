@@ -115,6 +115,35 @@
 
 エフォートを書き換えたターンの最初のリクエストで、キャッシュから読んだトークン数と新しく書いたトークン数を、debug log (`claude --debug`) にだけ出す (`[effort-router] step 0 at high: cache read 252596, write 55`)。read が 0 に近く write が大きければ、キャッシュが外れている。
 
+### ステータスラインの例
+
+effort-router は、`statusLine` のスクリプトの出力に足す。特定のスクリプトは要らず、`statusLine` を設定していなくても、エフォートだけの 1 行を出す。
+
+1 行目が長いと、足したエフォートと理由が画面の幅で切れる。1 行目を短くした 2 行の雛形を [`examples/statusline.sh`](examples/statusline.sh) に置いている。
+
+```text
+[Sonnet 5.5] 📁 my-project | 🌿 main | effort low (auto) | 直前の内容への短い確認 | 判定 1.2s
+█░░░░░░░░░ 19% (193k/1.0M) | $2.0944 | ⏱️ 27m 25s | cache 193k write 23
+```
+
+- 1 行目: モデル、ディレクトリ、ブランチ。末尾に effort-router がエフォートを足す
+- 2 行目: コンテキストの使用率、費用、経過時間、直近のリクエストのキャッシュの読み書き。`cache` が大きく `write` が小さければ、キャッシュが効いている
+
+使うときは、雛形を好きな場所にコピーし、`~/.claude/settings.json` の `statusLine` に書く。
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/statusline.sh"
+  }
+}
+```
+
+- `jq` と `git` が要る。bash の機能 (`printf -v` など) を使うため、`bash` で実行する
+- プラグインの更新で上書きされないよう、コピーしてから使う (プラグインのキャッシュの中のファイルを直接指定しない)
+- 設定を変えたあとは、Claude Code を再起動する
+
 ## 設定
 
 プラグインを有効にするときに聞かれ、あとから `/config` で変えられる ([User configuration](https://code.claude.com/docs/en/plugins-reference#user-configuration))。値は `settings.json` の `pluginConfigs` に保存される。
@@ -186,6 +215,7 @@ mod はサンドボックスに入っておらず、`$` を通して利用者の
 | `hooks/policy.ts`        | 判定の本体 (入出力の無い関数だけ)。判定役への基準もここにある                             |
 | `hooks/turns.ts`         | プロンプトとターンの結び付け、ステップのエフォート、表示の組み立て (入出力の無い関数だけ) |
 | `types/index.d.ts`       | `$.state` に置く値と、判定の型                                                            |
+| `examples/statusline.sh` | ステータスラインの雛形 (2 行。プラグインの動作には使わない)                               |
 | `tests/policy.test.ts`   | 判定の回帰テスト (`claude plugin test`)                                                   |
 | `tests/turns.test.ts`    | ターンとの結び付けと表示の回帰テスト                                                      |
 | `tests/register.test.ts` | mod 全体をエンジンの代わりの hook の上で動かす回帰テスト                                  |
