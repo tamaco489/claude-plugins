@@ -7,6 +7,7 @@ npm の registry と OSV は呼ばない。応答の代わりに作ったデー�
 """
 
 import contextlib
+import http.client
 import io
 import itertools
 import json
@@ -20,13 +21,17 @@ from typing import Final, NamedTuple
 from unittest import mock
 
 from _support import (
+    ASCII_LOCALE_ENV,
     EXIT_FAILURE,
     EXIT_SUCCESS,
     NPM_VULNS_SCRIPT,
     REPO_ROOT,
+    TRUNCATED_REASON,
     FakeResponse,
     NetworkFreeTestCase,
+    TruncatedResponse,
     load_script_module,
+    run_script_main,
 )
 
 npm = load_script_module("check_npm_vulns", NPM_VULNS_SCRIPT)
@@ -63,6 +68,16 @@ TOOL_NAME: Final = "@anthropic-ai/claude-code"
 VERSION: Final = "2.1.334"
 LATEST_VERSION: Final = "2.1.400"
 SOURCE: Final = "`.github/workflows/ci-mods.yaml` の `CLAUDE_CODE_VERSION`"
+
+# 調べられなかったときの報告の見出し
+FAILURE_HEADING: Final = "## CI の npm の道具の脆弱性を調べられなかった\n"
+# main の、注釈の読み取りと registry・OSV の呼び出しを差し替えるコード (run_script_main に渡す)
+MAIN_FAKES: Final = """
+script.read_tools = lambda root: [script.NpmTool("prettier", "3.10.1", ("`x`",))]
+script.check_tool = lambda tool: script.ToolReport(
+    tool, script.group_by_cve([{"id": "GHSA-1", "summary": "概要 \\ud800"}]), "3.10.1", {}, upgradable=False
+)
+"""
 
 
 class CheckResult(NamedTuple):
@@ -566,6 +581,7 @@ class MainTest(NetworkFreeTestCase):
             urllib.error.URLError("接続できない"),
             ValueError("npm の registry で prettier@9.9.9 を引けませんでした"),
             OSError("読めない"),
+            http.client.IncompleteRead(b"x", 1),
         )
         for error in errors:
 
@@ -575,18 +591,55 @@ class MainTest(NetworkFreeTestCase):
             with self.subTest(error=error):
                 code, stdout, stderr = self.run_main(fail)
                 self.assertEqual(code, EXIT_FAILURE)
-                self.assertEqual(stdout, "")
+                self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
+                self.assertNotIn("件数", stdout)
                 self.assertIn("脆弱性を調べられませんでした", stderr)
 
+    def test_incomplete_read(self) -> None:
+        """registry の応答が途中で切れても (IncompleteRead)、トレースバックで落ちずに報告を書く"""
+        # 差し替える前の、道具を調べる関数 (通信は OpenerDirector.open の差し替えで止める)
+        check_tool = npm.check_tool
+        fake = mock.Mock(return_value=TruncatedResponse())
+        with mock.patch.object(urllib.request.OpenerDirector, "open", fake):
+            code, stdout, stderr = self.run_main(check_tool)
+        self.assertEqual(code, EXIT_FAILURE)
+        self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
+        self.assertIn(f"- {TRUNCATED_REASON}\n", stdout)
+        self.assertEqual(stderr, f"脆弱性を調べられませんでした: IncompleteRead: {TRUNCATED_REASON!r}\n")
+
+    def test_control_characters(self) -> None:
+        """理由の制御文字 (ESC) は、標準エラーにそのまま書かない"""
+
+        def fail(tool: object) -> object:
+            raise ValueError("\x1b[2J消す\n2 行目")
+
+        code, _, stderr = self.run_main(fail)
+        self.assertEqual(code, EXIT_FAILURE)
+        self.assertEqual(stderr, "脆弱性を調べられませんでした: ValueError: '\\x1b[2J消す\\n2 行目'\n")
+
     def test_read_error(self) -> None:
+        stdout = io.StringIO()
         stderr = io.StringIO()
         with (
             mock.patch.object(npm, "REPO_ROOT", self.make_project()),
-            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             self.assertEqual(npm.main(), EXIT_FAILURE)
         self.assertIn("注釈が見つかりません", stderr.getvalue())
+        # 注釈の書き誤りも、Issue で知らせる報告にする
+        self.assertTrue(stdout.getvalue().startswith(FAILURE_HEADING), stdout.getvalue())
+        self.assertIn("- datasource=npm の注釈が見つかりません", stdout.getvalue())
+
+
+class LocaleTest(unittest.TestCase):
+    """ロケールが ASCII の環境でも、日本語の報告を UTF-8 で書く (別のプロセスで流す)"""
+
+    def test_report(self) -> None:
+        run = run_script_main(NPM_VULNS_SCRIPT, MAIN_FAKES, env=ASCII_LOCALE_ENV)
+        self.assertEqual(run.returncode, EXIT_SUCCESS, run.stderr)
+        self.assertIn("## CI の npm の道具の既知の脆弱性\n", run.stdout)
+        self.assertIn("概要 \\ud800", run.stdout)
 
 
 if __name__ == "__main__":

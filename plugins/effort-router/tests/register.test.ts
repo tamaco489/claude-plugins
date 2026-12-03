@@ -1,4 +1,9 @@
-import type { ModelCompleteResult, On, PromptOrigin } from "claude-code";
+import type {
+  ModelCompleteResult,
+  On,
+  PromptOrigin,
+  TurnStepInput,
+} from "claude-code";
 import type { Engine } from "claude-code/testing";
 import { describe, expect, mock, test } from "claude-code/testing";
 
@@ -17,6 +22,11 @@ const HIGH_WORLD: World = { reply: answered(JUDGED_HIGH) };
 const BROKEN_PENDING = 42;
 const COMPOSER: PromptOrigin = { kind: "composer" };
 const NOTIFICATION: PromptOrigin = { kind: "task-notification" };
+/** セッションのエフォートが数値のとき */
+const NUMERIC_EFFORT = 32_000;
+/** 判定役を呼ばなかったときの debug log */
+const PINNED_MAX_LOG = "[effort-router] session: max · judge skipped";
+const PINNED_DEFAULT_LOG = "[effort-router] session: default · judge skipped";
 
 /** 下の hook (エンジンの代わり) が見たもの */
 interface Seen {
@@ -26,6 +36,8 @@ interface Seen {
   judgeCalls: number;
   /** 会話に出したログ */
   readonly logs: string[];
+  /** debug log だけに出したログ */
+  readonly debugLogs: string[];
 }
 
 /** エンジンの代わりの振る舞い */
@@ -40,7 +52,7 @@ interface World {
 
 /** プラグインの下に、エンジンの代わりの hook を置く */
 function beneath(on: On, world: World): Seen {
-  const seen: Seen = { efforts: [], judgeCalls: 0, logs: [] };
+  const seen: Seen = { efforts: [], judgeCalls: 0, logs: [], debugLogs: [] };
   mock.clock(on);
   on("prompt.submit", async (_, e) => {
     const drops = world.dropsPrompts === true || world.dropsPrompts === e.text;
@@ -49,6 +61,7 @@ function beneath(on: On, world: World): Seen {
     return { drop: "止めた" };
   });
   on("turn.start", (_, e) => ({ turnId: e.turnId }));
+  on("command.run", () => ({ text: "" }));
   // biome-ignore lint/correctness/useYield: streaming event の hook は generator でなければならない (StreamHook)。エンジンの代わりなので何も流さない
   on("turn.step", async function* (_, e) {
     seen.efforts.push(e.effort);
@@ -68,6 +81,7 @@ function beneath(on: On, world: World): Seen {
     return { value: world.reply };
   });
   on("ui.log", (_, e) => {
+    if (e.to === "debug") seen.debugLogs.push(e.text);
     if (e.to !== "debug") seen.logs.push(e.text);
     return { value: undefined };
   });
@@ -102,28 +116,77 @@ async function submit(
   });
 }
 
+/** ターンのステップの流し方 */
+interface Steps {
+  readonly first?: number;
+  readonly count?: number;
+  /** セッションのエフォート。null ならエフォートが無い (エフォートを取らないモデル) */
+  readonly effort?: TurnStepInput["effort"] | null;
+  /** 2 つ目以降のステップのエフォート (ターンの途中で、モデルがスキルを呼んで変わったときなど) */
+  readonly laterEffort?: TurnStepInput["effort"];
+  /** サブエージェントのステップにする */
+  readonly agentId?: string;
+}
+
+/** ステップのエフォート。null ならエフォートが無い */
+function stepEffort(
+  index: number,
+  steps: Steps,
+): TurnStepInput["effort"] | null {
+  if (index > 0 && steps.laterEffort !== undefined) return steps.laterEffort;
+  if (steps.effort === undefined) return "medium";
+  return steps.effort;
+}
+
+/** ステップの入力 */
+function stepInput(turnId: string, index: number, steps: Steps): TurnStepInput {
+  const base: TurnStepInput = { turnId, index, model: "opus", messageCount: 1 };
+  const withEffort = withStepEffort(base, stepEffort(index, steps));
+  if (steps.agentId === undefined) return withEffort;
+  return { ...withEffort, agentId: steps.agentId };
+}
+
+/** ステップの入力にエフォートを足す。null なら足さない (エフォートが無い) */
+function withStepEffort(
+  input: TurnStepInput,
+  effort: TurnStepInput["effort"] | null,
+): TurnStepInput {
+  if (effort === null) return input;
+  return { ...input, effort };
+}
+
 /** ターンを始め、ステップを流す */
 async function runTurn(
   $: Engine,
   turnId: string,
   text: string,
-  steps: { first?: number; count?: number; effort?: "medium" | "max" } = {},
+  steps: Steps = {},
 ): Promise<void> {
-  if ((steps.first ?? 0) === 0) await $.turn.start({ turnId, text });
   const first = steps.first ?? 0;
+  // サブエージェントのステップは、メインのループのターンの中で流れる。ターンは始めない
+  const startsTurn = first === 0 && steps.agentId === undefined;
+  if (startsTurn) await $.turn.start({ turnId, text });
   const count = steps.count ?? 2;
   for (let index = first; index < first + count; index += 1) {
-    const stream = $.turn.step({
-      turnId,
-      index,
-      model: "opus",
-      effort: steps.effort ?? "medium",
-      messageCount: 1,
-    });
+    const stream = $.turn.step(stepInput(turnId, index, steps));
     for await (const _ of stream) {
       // 下の hook は何も流さない
     }
   }
+}
+
+/** スラッシュコマンドを打つ */
+async function runCommand(
+  $: Engine,
+  command: string,
+  args: string,
+): Promise<void> {
+  await $.command.run({
+    command,
+    args,
+    origin: COMPOSER,
+    presentation: { isFullscreen: false, columns: 80 },
+  });
 }
 
 describe("ターンごとのエフォート", () => {
@@ -220,10 +283,11 @@ describe("再読み込み", () => {
     on("state.get", { plugin: "effort-router", key: "turn" }, () => ({
       value: {
         value: {
-          shape: "turn-1",
+          shape: "turn-2",
           value: {
             turnId: "t1",
             decision: { kind: "set", level: "xhigh", source: "auto", note: "" },
+            observesEffort: true,
           },
         },
         version: 1,
@@ -304,5 +368,177 @@ describe("メタのプロンプトとログ", () => {
       "[effort-router] explicit: low · judge skipped (queued)",
       "[effort-router] explicit: high · judge skipped",
     ]);
+  });
+});
+
+describe("セッションのエフォートが対象外なら、判定役を呼ばない", () => {
+  test("セッションが max なら、次のプロンプトから判定役を呼ばず、debug log にだけ残す", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    // まだ見ていないので、最初のプロンプトでは呼ぶ
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: "max" });
+    expect(seen.judgeCalls).toBe(1);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t2", LONG_PROMPT, { count: 1, effort: "max" });
+    expect(seen.judgeCalls).toBe(1);
+    expect(seen.efforts).toEqual(["max", "max"]);
+    expect(seen.debugLogs).toContain(PINNED_MAX_LOG);
+    expect(seen.logs.some((line) => line.includes("session:"))).toBe(false);
+  });
+
+  test("セッションが数値なら、判定役を呼ばない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: NUMERIC_EFFORT });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(1);
+  });
+
+  test("セッションのエフォートが無いなら、判定役を呼ばない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: null });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(1);
+    expect(seen.debugLogs).toContain(PINNED_DEFAULT_LOG);
+  });
+
+  test("セッションが low〜xhigh なら、プロンプトのたびに判定役を呼ぶ", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1 });
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t2", LONG_PROMPT, { count: 1 });
+    expect(seen.judgeCalls).toBe(2);
+    expect(seen.efforts).toEqual(["high", "high"]);
+    expect(seen.debugLogs).not.toContain(PINNED_MAX_LOG);
+  });
+
+  test("/effort の後は「まだ見ていない」に戻し、次のプロンプトで判定役を呼ぶ", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: "max" });
+    await runCommand($, "effort", "medium");
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t2", LONG_PROMPT, { count: 1 });
+    expect(seen.judgeCalls).toBe(2);
+    expect(seen.efforts).toEqual(["max", "high"]);
+  });
+
+  test("/effort 以外のスラッシュコマンドでは、覚えた値を消さない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: "max" });
+    await runCommand($, "status", "");
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(1);
+  });
+
+  test("/model の後も「まだ見ていない」に戻し、次のプロンプトで判定役を呼ぶ", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: null });
+    await runCommand($, "model", "opus");
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(2);
+  });
+
+  test("覚えるのはターンの最初のステップだけ。2 つ目以降のステップのエフォートでは置き換えない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    // ターンの途中でモデルがスキルを呼び、そのスキルの effort (max) で動いた
+    await runTurn($, "t1", LONG_PROMPT, {
+      count: 3,
+      effort: "medium",
+      laterEffort: "max",
+    });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(2);
+  });
+
+  test("サブエージェントのステップでは、覚えた値を置き換えない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1 });
+    // サブエージェントは、その定義の effort (max など) で動く
+    await runTurn($, "t1", LONG_PROMPT, {
+      count: 1,
+      effort: "max",
+      agentId: "a1",
+    });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(2);
+  });
+
+  test("スラッシュコマンドのターン (スキルの effort で動きうる) では、覚えない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1 });
+    await submit($, "/deploy", { command: "deploy" });
+    await runTurn($, "t2", "展開されたスキルの本文", {
+      count: 1,
+      effort: "max",
+    });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(2);
+  });
+
+  test("どのプロンプトとも結び付かないターンでは、覚えない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await runTurn($, "t1", "", { count: 1, effort: "max" });
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(1);
+  });
+
+  test("レベルの指定は、セッションが max でも今までどおり読み、ログも変えない", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    await submit($, LONG_PROMPT);
+    await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: "max" });
+    await submit($, "high で");
+    await runTurn($, "t2", "high で", { count: 1, effort: "max" });
+    expect(seen.judgeCalls).toBe(1);
+    expect(seen.efforts).toEqual(["max", "max"]);
+    expect(seen.logs).toContain(
+      "[effort-router] explicit: high · judge skipped",
+    );
+  });
+
+  test(
+    "ログを切っていれば、debug log にも出さない",
+    { options: { log: false } },
+    async ($, on) => {
+      const seen = beneath(on, HIGH_WORLD);
+      await submit($, LONG_PROMPT);
+      await runTurn($, "t1", LONG_PROMPT, { count: 1, effort: "max" });
+      await submit($, LONG_PROMPT);
+      expect(seen.judgeCalls).toBe(1);
+      expect(seen.debugLogs).toEqual([]);
+    },
+  );
+});
+
+describe("覚えたセッションのエフォートと再読み込み", () => {
+  test("再読み込みの後も、覚えた値を $.state から読む", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    on("state.get", { plugin: "effort-router", key: "session" }, () => ({
+      value: {
+        value: { shape: "session-1", value: { seen: true, effort: "max" } },
+        version: 1,
+      },
+    }));
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(0);
+  });
+
+  test("形の違う古い値は「まだ見ていない」として読み、判定役を呼ぶ", async ($, on) => {
+    const seen = beneath(on, HIGH_WORLD);
+    on("state.get", { plugin: "effort-router", key: "session" }, () => ({
+      value: {
+        value: { shape: "session-0", value: { seen: true, effort: "max" } },
+        version: 1,
+      },
+    }));
+    await submit($, LONG_PROMPT);
+    expect(seen.judgeCalls).toBe(1);
   });
 });

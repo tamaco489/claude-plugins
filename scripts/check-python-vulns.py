@@ -3,6 +3,9 @@
 
 .github/workflows/python-vulns.yaml から週に 1 回呼ばれる。手元で直接流してもよい。
 結果を Markdown で標準出力に書く。Issue を作る・閉じるのは workflow の側で、このスクリプトは結果を出すだけ。
+調べられなかったときも、その理由を Issue の本文にする Markdown で標準出力に書き (_vulns.failure_report)、
+終了コード 1 で終わる。workflow は、それで Issue を作る・コメントする。
+標準出力と標準エラーは、ロケールに頼らず UTF-8 で書く (_vulns.configure_output)。
 OSV への問い合わせと結果のまとめ方は、scripts/check-npm-vulns.py と共有する (scripts/_vulns.py)。
 
 手順:
@@ -15,6 +18,7 @@ OSV への問い合わせと結果のまとめ方は、scripts/check-npm-vulns.p
 
 出力は、Issue の本文の上限 (_vulns.GITHUB_BODY_LIMIT) に収まるよう、超えたら後ろを省く。
 通信は https だけで、https でない URL へのリダイレクトは追わない (トークンを送らないため。_vulns.open_url)。
+別のホストへのリダイレクトでは、トークン (Authorization) を外す。
 
 使い方:
   scripts/check-python-vulns.py
@@ -36,9 +40,13 @@ from pathlib import Path
 from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from _vulns import (
+    FETCH_ERRORS,
     OsvVulnerability,
     Vulnerability,
     alias_lines,
+    configure_output,
+    failure_log_line,
+    failure_report,
     fit_issue_body,
     group_by_cve,
     open_url,
@@ -54,7 +62,9 @@ CHECK_SCRIPT: Final = REPO_ROOT / "scripts" / "check-python.sh"
 # MIN_PYTHON="3.12.16"
 MIN_PYTHON_LINE: Final = re.compile(r'^MIN_PYTHON="(?P<version>[^"]+)"$', re.MULTILINE)
 # 3.12.16 (パッチ版まで書いたもの)
-PATCH_VERSION: Final = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+# fullmatch で使う。$ は末尾の改行の前でも一致するため。re.ASCII は、\d を全角などの数字に一致させないため
+# (int() はそれらの数字も読めてしまう)
+PATCH_VERSION: Final = re.compile(r"(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)", re.ASCII)
 
 CPYTHON_REPO: Final = "python/cpython"
 GITHUB_API: Final = "https://api.github.com"
@@ -63,7 +73,8 @@ GITHUB_SHA_MEDIA_TYPE: Final = "application/vnd.github.sha"
 GITHUB_JSON_MEDIA_TYPE: Final = "application/vnd.github+json"
 TAG_PREFIX: Final = "v"
 # refs/tags/v3.12.16 (rc やベータのタグは含めない)
-RELEASE_TAG_REF: Final = re.compile(r"^refs/tags/v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+# GitHub の応答から来る値なので、PATCH_VERSION と同じく fullmatch と re.ASCII で使う
+RELEASE_TAG_REF: Final = re.compile(r"refs/tags/v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)", re.ASCII)
 
 # matching-refs の API の応答の、ref 1 件のうち使うキー
 GIT_REF_KEY: Final = "ref"
@@ -71,6 +82,9 @@ USER_AGENT: Final = "claude-plugins-python-vulns"
 
 # GitHub の API に付けるトークンを渡す環境変数
 GITHUB_TOKEN_ENV: Final = "GITHUB_TOKEN"
+
+# 調べられなかったときの報告の見出し
+FAILURE_TITLE: Final = "CI の Python の脆弱性を調べられなかった"
 
 # 終了コード: 0 は調べ終えた (脆弱性の有無は問わない)、1 は調べられなかった
 EXIT_SUCCESS: Final = 0
@@ -90,7 +104,7 @@ def read_min_python() -> str:
     if match is None:
         raise ValueError(f"{CHECK_SCRIPT} に MIN_PYTHON の行が見つかりません")
     version = match.group("version")
-    if PATCH_VERSION.match(version) is None:
+    if PATCH_VERSION.fullmatch(version) is None:
         raise ValueError(f"MIN_PYTHON がパッチ版まで書かれていません: {version!r} (例: 3.12.16)")
     return version
 
@@ -132,7 +146,7 @@ def tag_commit_sha(version: str) -> str:
 
 def latest_patch_version(version: str) -> str:
     """同じマイナー版の、リリース済みの最新のパッチ版を返す"""
-    current = PATCH_VERSION.match(version)
+    current = PATCH_VERSION.fullmatch(version)
     if current is None:
         raise ValueError(f"版の形式が読めません: {version!r}")
     major, minor = current.group("major"), current.group("minor")
@@ -140,7 +154,7 @@ def latest_patch_version(version: str) -> str:
     refs = parse_git_refs(json.loads(http_get(url, GITHUB_JSON_MEDIA_TYPE)))
     patches = [int(current.group("patch"))]
     for ref in refs:
-        match = RELEASE_TAG_REF.match(ref.get("ref", ""))
+        match = RELEASE_TAG_REF.fullmatch(ref.get("ref", ""))
         if not match or match.group("major") != major or match.group("minor") != minor:
             continue
         patches.append(int(match.group("patch")))
@@ -211,14 +225,15 @@ def render_markdown(
 
 
 def main() -> int:
+    configure_output()
     try:
         version = read_min_python()
         current = find_vulnerabilities(version)
         latest_version = latest_patch_version(version)
         latest = current if latest_version == version else find_vulnerabilities(latest_version)
-    except (OSError, ValueError, urllib.error.URLError) as error:
-        # HTTPError と URLError は OSError の派生だが、意図が分かるように並べて書く
-        print(f"脆弱性を調べられませんでした: {error}", file=sys.stderr)
+    except FETCH_ERRORS as error:
+        print(failure_log_line(error), file=sys.stderr)
+        sys.stdout.write(failure_report(FAILURE_TITLE, error))
         return EXIT_FAILURE
 
     sys.stdout.write(fit_issue_body(render_markdown(version, current, latest_version, latest)))

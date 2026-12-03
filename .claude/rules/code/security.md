@@ -82,6 +82,17 @@ CI で使う道具 (Claude Code、lint の道具、action) も、このリポジ
 - `actions/checkout` には `persist-credentials: false` を付ける
 - `pull_request_target` を使わない。検査のジョブに秘密を渡さない
 - 例外として、PR のレビューのジョブ (`claude-review.yaml`) だけは Claude の秘密 (`CLAUDE_CODE_OAUTH_TOKEN`) を使う。次の条件をすべて守る
-  - `issue_comment` で起動する。workflow は `main` の版で動くので、PR から workflow を書き換えて秘密を取れない
+  - `issue_comment` で起動する。workflow は `main` の版で動くので、PR から workflow を書き換えて秘密を取れない。`pull_request_review_comment` では PR の版の workflow が動く。fork の PR には秘密が渡らないが、同じリポジトリの枝の PR では秘密つきで動く
+  - fork の PR では動かさない。claude-code-action に `allow_fork_prs` を付けない (付けなければ、action が fork の PR を拒む)
+  - 限界: PR の版の `CLAUDE.md` と `.claude/` は action が base の版に戻すが、ほかのファイル (コード、README) は PR の版のまま Claude が読む。そこに書かれた指示 (プロンプトインジェクション) で、下の範囲のことが起こりうる
   - 動かせるのは、リポジトリの持ち主 (`author_association` が `OWNER`) のコメントだけにする。公開リポジトリで、他人に利用枠を使われないため
-  - 権限は読み取りとコメントだけにする。ファイルを変えるツール (`Edit`、`Write`) を禁止し、Bash は `gh pr diff` と `gh pr view` だけにする。`git diff` などは `--output=<パス>` でファイルを書けるため、許可しない
+  - ジョブの権限は `contents: read`、`pull-requests: read`、`issues: write` (結果のコメント) だけにする
+  - ツールは読み取りだけにする。許可の一覧 (`--allowedTools`) は `Read`・`Glob`・`Grep`・`Task` と、Bash の `gh pr diff`・`gh pr view` だけにする
+    - `Read`・`Glob`・`Grep` は差分の周りのコードと規約を読むため、`Task` はレビューのエージェントに任せるために許す
+    - `git diff` などは `--output=<パス>` でファイルを書けるため、許可しない
+    - 書き込みのツール (`Edit`、`Write`、`MultiEdit`、`NotebookEdit`) を、禁止の一覧 (`--disallowedTools`) に名前で書く
+    - 限界: 読み取りは作業ディレクトリの中なら何でもでき、`Task` のエージェントも同じ規則で動く。被害の上限は、作業ディレクトリの中の `.git/` 以外のファイルを読み、PR のコメントに書くこと
+- **Claude Code を CI で動かすときは、許可の一覧に無い呼び出しを拒否する側に倒す。** 対話できないので、確かめる人がいない
+  - permission mode を `dontAsk` にする (`--permission-mode dontAsk`)。`auto` では、一覧に無い呼び出しを分類器が通しうる。claude-code-action は tag mode で既定に `auto` を付けるので、`claude_args` で上書きする (後ろの指定が勝つ)
+  - 読めるパスを絞る。`permissions.blockReadsOutsideWorkingDirectories` で作業ディレクトリの外 (runner のファイル、`/proc`) を読ませず、`Read(**/.git/**)` を禁止する。claude-code-action は `.git/config` の remote の URL にトークンを埋めるため
+  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"` を付け、Claude Code が起動するコマンドの環境から秘密を除く

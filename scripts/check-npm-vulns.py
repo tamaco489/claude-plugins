@@ -3,6 +3,9 @@
 
 .github/workflows/ から週に 1 回呼ばれる。手元で直接流してもよい (Issue は作らない。結果を出すだけ)。
 結果を Markdown で標準出力に書く。Issue を作る・閉じるのは workflow の側。
+調べられなかったとき (下の「止める」もの) も、その理由を Issue の本文にする Markdown で標準出力に書き
+(_vulns.failure_report)、終了コード 1 で終わる。workflow は、それで Issue を作る・コメントする。
+標準出力と標準エラーは、ロケールに頼らず UTF-8 で書く (_vulns.configure_output)。
 
 調べる道具は、コードに書かず、版の変数の直前の行にある Renovate の注釈から読む。
 道具を足すときは、注釈を付けて版の変数を書くだけでよく、このスクリプトは変えなくてよい。
@@ -60,9 +63,13 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from _vulns import (
+    FETCH_ERRORS,
     OsvVulnerability,
     Vulnerability,
     alias_lines,
+    configure_output,
+    failure_log_line,
+    failure_report,
     fetch_json,
     fit_issue_body,
     group_by_cve,
@@ -122,6 +129,9 @@ NPM_NAME_SAFE_CHARS: Final = "@"
 # registry の、最新の版を指す dist-tag
 LATEST_TAG: Final = "latest"
 REGISTRY_VERSION_KEY: Final = "version"
+
+# 調べられなかったときの報告の見出し
+FAILURE_TITLE: Final = "CI の npm の道具の脆弱性を調べられなかった"
 
 # 終了コード: 0 は調べ終えた (脆弱性の有無は問わない)、1 は調べられなかった
 EXIT_SUCCESS: Final = 0
@@ -425,11 +435,12 @@ def render_markdown(reports: list[ToolReport]) -> str:
 
 
 def main() -> int:
+    configure_output()
     try:
         reports = [check_tool(tool) for tool in read_tools(REPO_ROOT)]
-    except (OSError, ValueError, urllib.error.URLError) as error:
-        # HTTPError と URLError は OSError の派生だが、意図が分かるように並べて書く
-        print(f"脆弱性を調べられませんでした: {error}", file=sys.stderr)
+    except FETCH_ERRORS as error:
+        print(failure_log_line(error), file=sys.stderr)
+        sys.stdout.write(failure_report(FAILURE_TITLE, error))
         return EXIT_FAILURE
 
     sys.stdout.write(fit_issue_body(render_markdown(reports)))

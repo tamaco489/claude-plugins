@@ -3,6 +3,8 @@ name: npm-vulns
 # CI で使う npm の道具 (Claude Code、Biome、prettier など) に既知の脆弱性があるかを、週に 1 回調べる。
 # 対象は scripts/*.sh と .github/workflows/ の `# renovate: datasource=npm` の注釈を付けた版の変数。
 # 調べるのは scripts/check-npm-vulns.py。結果に応じて Issue を作る・更新する・閉じる (ラベル npm-vulns で探す)
+# 調べられなかったとき (registry や OSV に届かない、注釈の書き誤りなど) も Issue で知らせる。
+# 開いた Issue があればコメントし、無ければ「調べられなかった」の Issue を作り、ジョブを失敗にする
 
 on:
   schedule:
@@ -20,6 +22,8 @@ concurrency:
 env:
   ISSUE_LABEL: npm-vulns
   ISSUE_TITLE: CI の npm の道具に既知の脆弱性がある
+  # 調べられなかったときに作る Issue の題。同じラベルを付け、次に調べ終えたときに題を戻すか閉じる
+  ISSUE_FAILED_TITLE: CI の npm の道具の脆弱性を調べられなかった
   ISSUE_ASSIGNEE: tamaco489
 
 jobs:
@@ -37,31 +41,61 @@ jobs:
       - name: check
         id: check
         run: |
-          python3 scripts/check-npm-vulns.py > "${RUNNER_TEMP}/report.md"
+          # 調べられなかったときも次のステップで Issue に知らせるため、終了コードを出力に残し、このステップは成功にする
+          exit_code=0
+          python3 scripts/check-npm-vulns.py > "${RUNNER_TEMP}/report.md" || exit_code=$?
           cat "${RUNNER_TEMP}/report.md" >> "${GITHUB_STEP_SUMMARY}"
+          echo "exit_code=${exit_code}" >> "${GITHUB_OUTPUT}"
 
       - name: update issue
+        # 前のステップが落ちても (checkout の失敗など) 知らせるため、取り消されたとき以外は流す
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VULN_COUNT: ${{ steps.check.outputs.vuln_count }}
+          # 調べるステップが出力を残さずに落ちたときは空になる。0 以外と同じく、調べられなかったとして扱う
+          CHECK_EXIT_CODE: ${{ steps.check.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create "${ISSUE_LABEL}" --color d73a4a \
             --description "CI の npm の道具の既知の脆弱性 (npm-vulns の workflow が管理する)" --force
 
           issue=$(gh issue list --label "${ISSUE_LABEL}" --state open --limit 1 --json number --jq '.[0].number // empty')
+          report="${RUNNER_TEMP}/report.md"
+
+          if [ "${CHECK_EXIT_CODE}" != "0" ]; then
+            # スクリプトが報告を書かずに落ちたとき (想定外の例外、checkout の失敗など) は、代わりの本文を書く
+            if [ ! -s "${report}" ]; then
+              printf '## %s\n\n脆弱性を調べられなかった。スクリプトが報告を書かずに終わった (終了コード: %s)。\n' \
+                "${ISSUE_FAILED_TITLE}" "${CHECK_EXIT_CODE:-不明}" > "${report}"
+            fi
+            printf '\n実行のログ: %s\n' "${RUN_URL}" >> "${report}"
+            if [ -n "${issue}" ]; then
+              # 本文 (前の週までの脆弱性の一覧) は残し、コメントで知らせる
+              gh issue comment "${issue}" --body-file "${report}"
+              echo "Issue #${issue} に、調べられなかったことをコメントしました"
+            else
+              gh issue create --title "${ISSUE_FAILED_TITLE}" --label "${ISSUE_LABEL}" \
+                --assignee "${ISSUE_ASSIGNEE}" --body-file "${report}"
+            fi
+            echo "脆弱性を調べられませんでした (終了コード: ${CHECK_EXIT_CODE:-不明})" >&2
+            exit 1
+          fi
 
           if [ "${VULN_COUNT}" -gt 0 ]; then
             if [ -n "${issue}" ]; then
-              gh issue edit "${issue}" --body-file "${RUNNER_TEMP}/report.md"
+              # 開いていたのが「調べられなかった」の Issue でも、題を脆弱性の Issue のものに戻す
+              gh issue edit "${issue}" --title "${ISSUE_TITLE}" --body-file "${report}"
               echo "Issue #${issue} の本文を更新しました"
             else
               gh issue create --title "${ISSUE_TITLE}" --label "${ISSUE_LABEL}" \
-                --assignee "${ISSUE_ASSIGNEE}" --body-file "${RUNNER_TEMP}/report.md"
+                --assignee "${ISSUE_ASSIGNEE}" --body-file "${report}"
             fi
           elif [ -n "${issue}" ]; then
+            # 開いていたのが「調べられなかった」の Issue でも、調べ終えて脆弱性が無いので閉じてよい
             gh issue close "${issue}" --reason completed \
-              --comment "既知の脆弱性が無くなったため閉じます。"$'\n\n'"$(cat "${RUNNER_TEMP}/report.md")"
+              --comment "調べ終え、既知の脆弱性が無かったため閉じます。"$'\n\n'"$(cat "${report}")"
           else
             echo "既知の脆弱性はありません"
           fi

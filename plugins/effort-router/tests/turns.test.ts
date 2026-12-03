@@ -7,12 +7,23 @@ import {
   discard,
   enqueue,
   MAX_PENDING,
+  observedFrom,
+  observesEffort,
+  observesTurn,
+  pinnedSessionEffort,
   resolveTurn,
+  sameObserved,
   statusLineWith,
   stepLevel,
   withJudgeTime,
 } from "../hooks/turns";
-import type { CarriedLevel, PendingPlan, TurnPlan } from "../types";
+import type {
+  CarriedLevel,
+  CurrentTurn,
+  ObservedEffort,
+  PendingPlan,
+  TurnPlan,
+} from "../types";
 
 const HIGH: Decision = {
   kind: "set",
@@ -35,6 +46,7 @@ const JUDGE_MS = 1234;
 /** 待ちの列の上限を超えて入れる数 */
 const EXTRA_PLANS = 3;
 const OVERFLOW = MAX_PENDING + EXTRA_PLANS;
+const UNSEEN: ObservedEffort = { seen: false };
 
 function idle(text: string, plan: TurnPlan): PendingPlan {
   return { text, isMidTurn: false, plan };
@@ -190,5 +202,50 @@ describe("表示", () => {
   test("判定役の時間を理由に足す", () => {
     expect(withJudgeTime("理由", JUDGE_MS)).toBe("理由 | 判定 1.2s");
     expect(withJudgeTime("", JUDGE_MS)).toBe("判定 1.2s");
+  });
+});
+
+describe("セッションのエフォートを覚える", () => {
+  test("max・数値・無しなら、判定役を呼ばない (その表示を返す)", () => {
+    expect(pinnedSessionEffort(observedFrom("max"))).toBe("max");
+    expect(pinnedSessionEffort(observedFrom(NUMERIC_EFFORT))).toBe("32000");
+    expect(pinnedSessionEffort(observedFrom(undefined))).toBe("default");
+  });
+
+  test("low〜xhigh か、まだ見ていないなら、判定役を呼ぶ", () => {
+    for (const level of ["low", "medium", "high", "xhigh"] as const) {
+      expect(pinnedSessionEffort(observedFrom(level))).toBe(null);
+    }
+    expect(pinnedSessionEffort(UNSEEN)).toBe(null);
+  });
+
+  test("スラッシュコマンドとメタのプロンプト、結び付かないターンでは覚えない", () => {
+    expect(observesEffort({ kind: "skip" })).toBe(false);
+    expect(observesEffort(null)).toBe(false);
+    expect(observesEffort(HIGH)).toBe(true);
+    expect(observesEffort(KEEP)).toBe(true);
+    expect(observesEffort({ kind: "carry" })).toBe(true);
+  });
+
+  test("覚えるのは、今のターンで、覚えてよいと決めたターンだけ", () => {
+    const current: CurrentTurn = {
+      turnId: "t1",
+      decision: KEEP,
+      observesEffort: true,
+    };
+    expect(observesTurn(current, "t1")).toBe(true);
+    expect(observesTurn(current, "t2")).toBe(false);
+    expect(observesTurn({ ...current, observesEffort: false }, "t1")).toBe(
+      false,
+    );
+    expect(observesTurn(null, "t1")).toBe(false);
+  });
+
+  test("「まだ見ていない」と「エフォートが無い」を分ける", () => {
+    expect(sameObserved(UNSEEN, UNSEEN)).toBe(true);
+    expect(sameObserved(UNSEEN, observedFrom(undefined))).toBe(false);
+    expect(sameObserved(observedFrom(undefined), UNSEEN)).toBe(false);
+    expect(sameObserved(observedFrom("max"), observedFrom("max"))).toBe(true);
+    expect(sameObserved(observedFrom("max"), observedFrom("high"))).toBe(false);
   });
 });
