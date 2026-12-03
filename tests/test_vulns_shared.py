@@ -6,6 +6,7 @@ https でない URL を開かずリダイレクトも追わないこと、別の
 読む量に上限があること、OSV の文字列を Issue の本文に安全に書くこと、ロケールが ASCII でも落ちないことを確かめる。
 """
 
+import http.client
 import io
 import json
 import os
@@ -208,13 +209,61 @@ class FailureReportTest(NetworkFreeTestCase):
         self.assertTrue(report.endswith("&gt;\n"), report)
 
     def test_empty_reason(self) -> None:
-        self.assertIn(f"- {shared.NO_REASON}\n", shared.failure_report("t", ValueError("")))
+        """文言が空の例外は、型の名前を添えて、何が起きたかが分かるようにする"""
+        cases = (
+            (ValueError(""), f"- ValueError: {shared.NO_REASON}\n"),
+            (http.client.RemoteDisconnected(""), f"- RemoteDisconnected: {shared.NO_REASON}\n"),
+            (ValueError(" \n\n"), f"- ValueError: {shared.NO_REASON}\n"),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.assertTrue(shared.failure_report("t", error).endswith(f"理由:\n\n{expected}"))
 
     def test_long_reason(self) -> None:
         """理由が長くても、Issue の本文の上限に収める"""
         report = shared.failure_report("t", ValueError("あ\n" * GITHUB_BODY_LIMIT))
         self.assertLessEqual(len(report.encode()), GITHUB_BODY_LIMIT)
         self.assertTrue(report.endswith(shared.TRUNCATED_NOTE))
+
+
+class FailureLogLineTest(NetworkFreeTestCase):
+    def test_escape(self) -> None:
+        """理由の制御文字 (ESC、BEL) と改行はエスケープし、1 行で書く"""
+        line = shared.failure_log_line(ValueError("a\x1b[31mb\nc\rd\x07"))
+        self.assertEqual(line, "脆弱性を調べられませんでした: ValueError: 'a\\x1b[31mb\\nc\\rd\\x07'")
+        for control in ("\x1b", "\n", "\r", "\x07"):
+            self.assertNotIn(control, line)
+
+    def test_japanese_and_surrogate(self) -> None:
+        """日本語はそのまま書き、UTF-8 で書けない単独の surrogate はエスケープする"""
+        line = shared.failure_log_line(OSError(f"読めない {LONE_SURROGATE}"))
+        self.assertEqual(line, "脆弱性を調べられませんでした: OSError: '読めない \\ud800'")
+        line.encode("utf-8")
+
+    def test_empty_reason(self) -> None:
+        """文言が空でも、例外の型の名前で何が起きたかが分かる"""
+        line = shared.failure_log_line(http.client.RemoteDisconnected(""))
+        self.assertEqual(line, "脆弱性を調べられませんでした: RemoteDisconnected: ''")
+
+    def test_long_reason(self) -> None:
+        """長い理由は切り詰めてから書く"""
+        line = shared.failure_log_line(ValueError("あ" * 100_000))
+        expected = "あ" * (shared.MAX_LOG_REASON_CHARS - 1) + shared.ELLIPSIS
+        self.assertEqual(line, f"脆弱性を調べられませんでした: ValueError: {expected!r}")
+
+
+class FetchErrorsTest(NetworkFreeTestCase):
+    def test_fetch_errors(self) -> None:
+        """応答が途中で切れた・状態の行が読めない (OSError の派生でない) も、調べられなかったとして捕まえる"""
+        errors = (
+            http.client.IncompleteRead(b"x", 1),
+            http.client.BadStatusLine("x"),
+            urllib.error.URLError("x"),
+            json.JSONDecodeError("x", "", 0),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                self.assertIsInstance(error, shared.FETCH_ERRORS)
 
 
 class FitIssueBodyTest(NetworkFreeTestCase):
@@ -303,8 +352,11 @@ class OpenUrlTest(NetworkFreeTestCase):
     def test_redirect_to_http(self) -> None:
         """http へのリダイレクトは、追う前に止める (トークンを http で送らない)"""
         for location in ("http://example.com/x", "ftp://example.com/x", "HTTP://api.github.com/x"):
-            with self.subTest(location=location), self.assertRaisesRegex(urllib.error.HTTPError, "リダイレクト"):
-                self.redirect(location)
+            with self.subTest(location=location):
+                with self.assertRaisesRegex(urllib.error.HTTPError, "リダイレクト") as caught:
+                    self.redirect(location)
+                # HTTPError は応答 (fp) を持つ。閉じないと、捨てるときに ResourceWarning が出る (3.14 以降)
+                caught.exception.close()
 
     def test_redirect_to_https(self) -> None:
         """https へのリダイレクトと、相対の URL (元が https) は追う"""

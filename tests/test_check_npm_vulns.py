@@ -7,6 +7,7 @@ npm の registry と OSV は呼ばない。応答の代わりに作ったデー�
 """
 
 import contextlib
+import http.client
 import io
 import itertools
 import json
@@ -25,8 +26,10 @@ from _support import (
     EXIT_SUCCESS,
     NPM_VULNS_SCRIPT,
     REPO_ROOT,
+    TRUNCATED_REASON,
     FakeResponse,
     NetworkFreeTestCase,
+    TruncatedResponse,
     load_script_module,
     run_script_main,
 )
@@ -578,6 +581,7 @@ class MainTest(NetworkFreeTestCase):
             urllib.error.URLError("接続できない"),
             ValueError("npm の registry で prettier@9.9.9 を引けませんでした"),
             OSError("読めない"),
+            http.client.IncompleteRead(b"x", 1),
         )
         for error in errors:
 
@@ -590,6 +594,28 @@ class MainTest(NetworkFreeTestCase):
                 self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
                 self.assertNotIn("件数", stdout)
                 self.assertIn("脆弱性を調べられませんでした", stderr)
+
+    def test_incomplete_read(self) -> None:
+        """registry の応答が途中で切れても (IncompleteRead)、トレースバックで落ちずに報告を書く"""
+        # 差し替える前の、道具を調べる関数 (通信は OpenerDirector.open の差し替えで止める)
+        check_tool = npm.check_tool
+        fake = mock.Mock(return_value=TruncatedResponse())
+        with mock.patch.object(urllib.request.OpenerDirector, "open", fake):
+            code, stdout, stderr = self.run_main(check_tool)
+        self.assertEqual(code, EXIT_FAILURE)
+        self.assertTrue(stdout.startswith(FAILURE_HEADING), stdout)
+        self.assertIn(f"- {TRUNCATED_REASON}\n", stdout)
+        self.assertEqual(stderr, f"脆弱性を調べられませんでした: IncompleteRead: {TRUNCATED_REASON!r}\n")
+
+    def test_control_characters(self) -> None:
+        """理由の制御文字 (ESC) は、標準エラーにそのまま書かない"""
+
+        def fail(tool: object) -> object:
+            raise ValueError("\x1b[2J消す\n2 行目")
+
+        code, _, stderr = self.run_main(fail)
+        self.assertEqual(code, EXIT_FAILURE)
+        self.assertEqual(stderr, "脆弱性を調べられませんでした: ValueError: '\\x1b[2J消す\\n2 行目'\n")
 
     def test_read_error(self) -> None:
         stdout = io.StringIO()
