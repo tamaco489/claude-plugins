@@ -63,6 +63,11 @@ SLOW_COMMANDS: Final = {
     # commit の後ろのコマンドに、ヒアドキュメントが続く (commit の引数の中かを、ヒアドキュメントごとに調べ直さない)
     "heredocs after git commit": "git commit -m bad && " + "cat <<EOF > f\nhello\nEOF\n" * REPEAT,
     "heredoc placeholders in git commit": "git commit -m bad " + "<<EOF " * REPEAT + "\n" + "EOF\n" * REPEAT,
+    # 行の継続 (行末の \) が続く論理行に、ヒアドキュメントの開始が並ぶ (継続ごとに論理行を読み直さない)
+    "line continuations": "\\\n" * LONG_REPEAT,
+    "heredocs on continued lines": "cat <<EOF \\\n" * REPEAT + "EOF\n" * REPEAT,
+    "unclosed heredocs on continued lines": "git commit -m bad <<EOF \\\n" * REPEAT,
+    "long backslash run before newline": "cat <<EOF " + "\\" * (HUGE_REPEAT + 1) + "\nEOF\n",
     # aws-guard: docker のグローバルオプションが続く
     "docker global options": "docker " + "-H h " * LONG_REPEAT + "push img",
     # aws-guard: 閉じていないコマンド置換と、括弧・バッククォート・クォートの連続

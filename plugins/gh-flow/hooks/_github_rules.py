@@ -41,6 +41,16 @@ OUTPUT_ENCODING: Final = "utf-8"
 # 元のバイト列に戻して書く。既定の strict では UnicodeEncodeError で落ち、hook の判定が Claude Code に届かない
 OUTPUT_ERRORS: Final = "surrogateescape"
 
+# 文言に入れる外の値 (利用者のコマンドの語、例外の文言など) の長さの上限 (文字数)。
+# repr で制御文字はエスケープできるが、巨大な値がそのまま端末や Claude の文脈を埋めないよう、先に切る
+MAX_QUOTED_CHARS: Final = 200
+# 上限で切ったことを示す、repr の後ろに付ける印
+TRUNCATED_MARK: Final = "…"
+
+# シェルのコマンドの文字列に現れない文字。入力から除き、検査が置く印 (_commit_message の HEREDOC_PLACEHOLDER) と
+# 利用者の文字が重ならないようにする (aws-guard と同じ扱い)
+NUL: Final = "\0"
+
 # rules/commit-types.md。正規表現と案内の文言に、この順で並べる
 TYPES: Final = ("feat", "fix", "docs", "refactor", "chore", "add", "remove", "test", "ci")
 
@@ -99,6 +109,16 @@ class Verdict(NamedTuple):
 
 
 ALLOW: Final = Verdict()
+
+
+def quote_value(value: str) -> str:
+    """文言に入れる外の値を、MAX_QUOTED_CHARS 文字で切ってから repr にする (制御文字もエスケープする)
+
+    aws-guard の _aws_guard.quote_value と同じもの (プラグイン同士でファイルを共有できないため、それぞれが持つ)。
+    """
+    if len(value) <= MAX_QUOTED_CHARS:
+        return repr(value)
+    return f"{value[:MAX_QUOTED_CHARS]!r}{TRUNCATED_MARK}"
 
 
 def deny(reason: str, rules: str) -> Verdict:
@@ -175,6 +195,15 @@ def text_value(values: Mapping[str, object], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def shell_command(tool_input: Mapping[str, object]) -> str:
+    """Bash のツールの入力のコマンドを返す。無い、または文字列でない場合は空文字列
+
+    シェルは NUL を含む文字列を受け取れないので、NUL を除いても意味は変わらない。
+    除かないと、`git\\0 commit` のように NUL をはさんだコマンドを見落とし、検査が置く印と取り違えうる。
+    """
+    return text_value(tool_input, "command").replace(NUL, "")
+
+
 def project_dir(payload: HookInput) -> Path:
     """フックを実行したプロジェクトのルートを返す"""
     return Path(os.environ.get(PROJECT_DIR_ENV) or text_value(payload, "cwd") or CURRENT_DIR)
@@ -187,7 +216,8 @@ def release_branch_enabled(root: Path) -> bool:
     """
     try:
         config = json.loads((root / CONFIG_PATH).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    # RecursionError: 深く入れ子にした JSON。ValueError の仲間ではないので、別に捕まえる
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return RELEASE_BRANCH_DEFAULT
     # 辞書でない設定は、無い場合と同じに扱う
     if not isinstance(config, dict):
@@ -437,6 +467,9 @@ HEREDOC_WORD_PART: Final = re.compile(r"'([^'\n]*)'|\"([^\"\n]*)\"|\\(.)|([^'\"\
 
 # <<- のとき、終わりの行の先頭で許される文字
 HEREDOC_DASH_INDENT: Final = "\t"
+# 行の継続 (行末の \)。2 つ続く \\ は 1 文字のバックスラッシュなので、行末に奇数個あるときだけ次の行に続く
+LINE_CONTINUATION_CHAR: Final = "\\"
+ESCAPED_BACKSLASH_CHARS: Final = 2
 
 
 class Heredoc(NamedTuple):
@@ -459,6 +492,8 @@ def find_heredocs(command: str) -> list[Heredoc]:
     """コマンドの中のヒアドキュメントを、現れる順に返す
 
     シェルと同じく、本文は開始の行の次の行から、区切りの語だけの行の手前まで。
+    開始の行が行の継続 (行末のバックスラッシュ) で終わるときは、継続した行の後ろの行から本文が始まる。
+    継続した行にある開始も数える。
     <<- のときは、終わりの行の先頭のタブを許す。同じ行に開始が複数あれば、本文は順に続く。
     本文の中の << は、ヒアドキュメントの開始として扱わない。
     終わりの行が無いもの (シェルでは入力の最後までが本文になる) は、ヒアドキュメントとして扱わない。
@@ -480,28 +515,45 @@ def find_heredocs(command: str) -> list[Heredoc]:
     heredocs: list[Heredoc] = []
     number = 0
     while number < len(lines):
-        body_line = number + 1
-        for start in HEREDOC_START.finditer(lines[number]):
-            lookup = dash_lines if start.group(HEREDOC_DASH_GROUP) else exact_lines
-            candidates = lookup.get(heredoc_delimiter(start.group(HEREDOC_WORD_GROUP)), [])
-            index = bisect.bisect_left(candidates, body_line)
-            if index == len(candidates):
-                continue
-            end_line = candidates[index]
-            body_start = line_starts[body_line]
-            body_end = line_starts[end_line] - len(NEWLINE) if end_line > body_line else body_start
-            offset = line_starts[number]
-            heredocs.append(
-                Heredoc(
-                    operator=(offset + start.start(), offset + start.end()),
-                    body=(body_start, body_end),
-                    end=line_starts[end_line] + len(lines[end_line]),
+        # 継続した行をまとめた 1 つの論理行。本文は、その最後の行の次の行から始まる
+        last = logical_line_end(lines, number)
+        body_line = last + 1
+        for physical in range(number, last + 1):
+            for start in HEREDOC_START.finditer(lines[physical]):
+                lookup = dash_lines if start.group(HEREDOC_DASH_GROUP) else exact_lines
+                candidates = lookup.get(heredoc_delimiter(start.group(HEREDOC_WORD_GROUP)), [])
+                index = bisect.bisect_left(candidates, body_line)
+                if index == len(candidates):
+                    continue
+                end_line = candidates[index]
+                body_start = line_starts[body_line]
+                body_end = line_starts[end_line] - len(NEWLINE) if end_line > body_line else body_start
+                offset = line_starts[physical]
+                heredocs.append(
+                    Heredoc(
+                        operator=(offset + start.start(), offset + start.end()),
+                        body=(body_start, body_end),
+                        end=line_starts[end_line] + len(lines[end_line]),
+                    )
                 )
-            )
-            body_line = end_line + 1
+                body_line = end_line + 1
         # 本文と終わりの行は命令ではないので、開始を探さずに飛ばす
         number = body_line
     return heredocs
+
+
+def continues_line(line: str) -> bool:
+    """行が行の継続 (行末に奇数個のバックスラッシュ) で終わるかを返す"""
+    trailing = len(line) - len(line.rstrip(LINE_CONTINUATION_CHAR))
+    return trailing % ESCAPED_BACKSLASH_CHARS != 0
+
+
+def logical_line_end(lines: list[str], number: int) -> int:
+    """number の行から始まる論理行 (行の継続でつながった行) の、最後の行の番号を返す"""
+    last = number
+    while last + 1 < len(lines) and continues_line(lines[last]):
+        last += 1
+    return last
 
 
 def in_heredoc_body(pos: int, heredocs: list[Heredoc]) -> bool:

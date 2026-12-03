@@ -12,7 +12,10 @@ from _support import (
     EXIT_SUCCESS,
     LABELS_PATH,
     LABELS_TABLE,
+    LONG_VALUE_CHARS,
+    MAX_TRUNCATED_OUTPUT_CHARS,
     READ_LABELS_SCRIPT,
+    TRUNCATED_MARK,
     ProjectTestCase,
     run_script,
 )
@@ -61,6 +64,15 @@ class ReadLabelsTest(ProjectTestCase):
                 self.write_file(self.project, LABELS_PATH, LABELS_TABLE + label_row(description))
                 run = run_script(READ_LABELS_SCRIPT, cwd=self.project)
                 self.assertEqual(run.returncode, expected, run.stderr)
+
+    def test_long_name_is_truncated(self) -> None:
+        """説明が長すぎるラベルの名前は、上限の長さで切って stderr に書く"""
+        row = f"| `{'n' * LONG_VALUE_CHARS}` | `#ffffff` | {'あ' * (MAX_DESCRIPTION + 1)} |\n"
+        self.write_file(self.project, LABELS_PATH, LABELS_TABLE + row)
+        run = run_script(READ_LABELS_SCRIPT, cwd=self.project)
+        self.assertEqual(run.returncode, EXIT_FAILURE)
+        self.assertLess(len(run.stderr), MAX_TRUNCATED_OUTPUT_CHARS)
+        self.assertIn(f"n'{TRUNCATED_MARK}", run.stderr)
 
     def test_failures(self) -> None:
         """表が無い・UTF-8 でないときは失敗し、理由を stderr に書く"""

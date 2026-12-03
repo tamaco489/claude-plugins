@@ -23,8 +23,11 @@ from _support import (
     GH_FLOW_HOOKS_DIR,
     HOOKS_JSON_PATH,
     ISSUE_CHECK,
+    LONG_VALUE_CHARS,
+    MAX_TRUNCATED_OUTPUT_CHARS,
     PR_CHECK,
     SESSION_URL_CHECK,
+    TRUNCATED_MARK,
     ProjectTestCase,
     Run,
     bash_payload,
@@ -79,7 +82,8 @@ EXACT_MATCHER: Final = re.compile(r"[A-Za-z0-9_\-|, ]*")
 EXACT_MATCHER_SEPARATOR: Final = re.compile(r"\s*[|,]\s*")
 
 # 入口 (check.py) を、指定した検査のモジュールの check() を例外で落ちる関数に差し替えて流すスクリプト。
-# 引数は hooks/ のパスと、落とすモジュールの名前。本体には仕掛けを入れず、テストの中だけで差し替える
+# 引数は hooks/ のパスと、落とすモジュールの名前と、例外の文言の後ろに足す x の数。
+# 本体には仕掛けを入れず、テストの中だけで差し替える
 BROKEN_CHECK_SCRIPT: Final = """
 import sys
 
@@ -87,10 +91,11 @@ sys.path.insert(0, sys.argv[1])
 import check
 
 broken = sys.argv[2]
+padding = "x" * int(sys.argv[3])
 
 
 def fail(payload):
-    raise RuntimeError("テストのために落とす\\x1b[31m\\n2 行目")
+    raise RuntimeError("テストのために落とす\\x1b[31m\\n2 行目" + padding)
 
 
 def replace(runs):
@@ -107,6 +112,8 @@ sys.exit(check.main())
 PYTHON_COMMAND_OPTION: Final = "-c"
 # 落ちた検査について、stderr に書かれるはずの語
 BROKEN_ERROR: Final = "RuntimeError"
+# 例外の文言に足す x の数。ふだんは足さず、長い文言を切ることを確かめるときだけ足す
+NO_PADDING: Final = 0
 
 # 規約に合うメッセージで、subject が長いコミット (止めずに、systemMessage で知らせる)
 LONG_SUBJECT: Final = f"#12 feat: {'あ' * 50} (repo)"
@@ -220,8 +227,15 @@ class CheckEntryTest(ProjectTestCase):
                 self.assertEqual(gh_flow_decision(run), ALLOW)
                 self.assertEqual(run.stdout, "{}\n")
 
-    def run_broken(self, broken: str, payload: dict[str, object]) -> Run:
-        argv = [sys.executable, PYTHON_COMMAND_OPTION, BROKEN_CHECK_SCRIPT, str(GH_FLOW_HOOKS_DIR), broken]
+    def run_broken(self, broken: str, payload: dict[str, object], padding: int = NO_PADDING) -> Run:
+        argv = [
+            sys.executable,
+            PYTHON_COMMAND_OPTION,
+            BROKEN_CHECK_SCRIPT,
+            str(GH_FLOW_HOOKS_DIR),
+            broken,
+            str(padding),
+        ]
         return run_process(argv, encode_payload(payload), project=self.project)
 
     def test_broken_check_is_isolated(self) -> None:
@@ -249,6 +263,14 @@ class CheckEntryTest(ProjectTestCase):
         self.assertNotIn("\x1b", run.stderr)
         self.assertEqual(run.stderr.count("\n"), 1)
         self.assertIn("\\x1b[31m\\n2 行目", run.stderr)
+
+    def test_broken_message_is_truncated(self) -> None:
+        """例外の文言が長くても、上限の長さで切って stderr に書く"""
+        payload = tool_payload("mcp__github__add_issue_comment", {"body": SESSION_URL})
+        run = self.run_broken(SESSION_URL_CHECK, payload, LONG_VALUE_CHARS)
+        self.assertEqual((run.returncode, run.stdout), (EXIT_SUCCESS, "{}\n"))
+        self.assertLess(len(run.stderr), MAX_TRUNCATED_OUTPUT_CHARS)
+        self.assertIn(f"x'{TRUNCATED_MARK}", run.stderr)
 
     def test_deny_decision(self) -> None:
         self.assertEqual(gh_flow_decision(self.run_entry(bash_payload(ALL_BAD_COMMAND))), DENY)

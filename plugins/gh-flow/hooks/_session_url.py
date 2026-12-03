@@ -20,6 +20,7 @@ from _github_rules import (
     GIT_OPTIONS,
     HookInput,
     Verdict,
+    shell_command,
     split_shell_words,
     text_value,
 )
@@ -52,9 +53,8 @@ OPTION_VALUE_SEPARATOR: Final = "="
 FIELD_FILE_SEPARATOR: Final = "=@"
 # 標準入力を表すパス。中身はここでは読めない
 STDIN_PATH: Final = "-"
-# 渡したファイルから読む上限 (バイト)。GitHub の本文の上限 (65536 文字。UTF-8 で 4 バイトの文字だけでも
-# 256 KiB) より大きく取る。
-# 大きなファイルを全部読んで hook を遅くしないため
+# 渡したファイルから読む上限 (バイト)。大きなファイルを全部読んで hook を遅くしないため。
+# GitHub の本文の上限 (65536 文字。UTF-8 で 4 バイトの文字だけでも 256 KiB) より大きく取る
 MAX_FILE_BYTES: Final = 1024 * 1024
 
 # GitHub MCP のツールの名前の始まり
@@ -134,7 +134,7 @@ def check(payload: HookInput) -> Verdict:
     if is_github_write_tool(tool):
         return FOUND if SESSION_URL in json.dumps(tool_input, ensure_ascii=False) else ALLOW
 
-    command = text_value(tool_input, "command")
+    command = shell_command(tool_input)
     if not TARGET.search(command):
         return ALLOW
 

@@ -29,7 +29,17 @@ from collections.abc import Callable
 from typing import Final
 
 from _commit_message import check as check_commit_message
-from _github_rules import ALLOW, BASH_TOOL, HookInput, Verdict, emit, merge_verdicts, read_payload, text_value
+from _github_rules import (
+    ALLOW,
+    BASH_TOOL,
+    HookInput,
+    Verdict,
+    emit,
+    merge_verdicts,
+    quote_value,
+    read_payload,
+    text_value,
+)
 from _issue import ISSUE_WRITE_TOOL
 from _issue import check as check_issue
 from _pr import CREATE_PR_TOOL
@@ -69,7 +79,7 @@ def run_isolated(run: Check, payload: HookInput) -> Verdict:
     except Exception as error:  # noqa: BLE001 -- 検査どうしを隔離し、1 つの検査の不具合でほかの検査を止めないため
         print(
             f"gh-flow: 検査 {run.__module__}.{run.__qualname__} が例外で落ちたため、通すものとして扱います: "
-            f"{type(error).__name__}: {str(error)!r}",
+            f"{type(error).__name__}: {quote_value(str(error))}",
             file=sys.stderr,
         )
         return ALLOW

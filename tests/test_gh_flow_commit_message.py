@@ -4,6 +4,7 @@ Bash の git commit のメッセージを、プロジェクトのラベルの表
 止めるもの・通すもの・検査しないもの (メッセージを変えない commit、commit でないコマンド) を、表で確かめる。
 """
 
+import sys
 import unittest
 from typing import Final
 
@@ -11,7 +12,11 @@ from _support import (
     ALLOW,
     COMMIT_CHECK,
     DENY,
+    GH_FLOW_HOOKS_DIR,
     LABELS_PATH,
+    LONG_VALUE_CHARS,
+    MAX_QUOTED_CHARS,
+    TRUNCATED_MARK,
     WARN,
     ProjectTestCase,
     bash_payload,
@@ -20,6 +25,11 @@ from _support import (
     gh_flow_output,
     run_check,
 )
+
+# hook と同じく、hooks/ のモジュールを import する
+sys.path.insert(0, str(GH_FLOW_HOOKS_DIR))
+from _commit_message import extract_message, strip_heredocs
+from _github_rules import NUL, find_heredocs
 
 # 規約に合うメッセージ (subject と本文)
 GOOD_SUBJECT: Final = "#12 feat: 検査を足す (repo)"
@@ -56,6 +66,23 @@ ALLOW_CASES: Final = (
     f"git commit {GOOD}\ncat <<EOF | tee notes.txt\nhello\nEOF",
     # -F - に渡すヒアドキュメントは、commit の引数の中なのでメッセージ
     f"git commit -F - <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    f"git commit -F -<<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    f"git commit --file=- <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    # 1 つ目の -m と、ヒアドキュメントで渡した 2 つ目の -m を、段落としてつなぐ
+    f"git commit -m '{GOOD_SUBJECT}' -m \"$(cat <<'EOF'\n{GOOD_BODY}\nEOF\n)\"",
+    # -F - でも、ヒアドキュメントが commit の引数に無ければメッセージに使わない。
+    # メッセージ (m.txt の中身) は見えないので検査しない
+    "git commit -F - < m.txt && cat <<EOF > f\nbad\nEOF",
+    # -F - が無ければ、commit の引数の中のヒアドキュメント (標準入力) もメッセージではない
+    "git commit -a <<EOF\nbad\nEOF",
+    f"git commit -F /dev/stdin <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    # git commit より前の同じ行の開始 (A) の本文は、commit のヒアドキュメント (B) の本文ではない
+    f"cat <<A > n; git commit -F - <<B\nnote\nA\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nB",
+    # 行の継続 (行末のバックスラッシュ) の次の行は、前のヒアドキュメントの本文ではなく、commit の引数
+    f"cat <<A >f; git commit -m '{GOOD_SUBJECT}' \\\n-m '{GOOD_BODY}'\nA",
+    # 継続した行にある開始の本文は、論理行の後ろから始まる
+    f"cat <<A >f; git commit \\\n-F - <<B\nnote\nA\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nB",
+    f"git commit -F - <<B \\\n-a\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nB",
 )
 
 # 規約に合わない commit
@@ -90,6 +117,35 @@ DENY_CASES: Final = (
     # 後ろのコマンドに規約に合うヒアドキュメントがあっても、commit の -m を検査する
     f"git commit -m bad && cat <<'EOF' > notes.txt\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
     "git commit -F - <<'EOF'\nbad\nEOF",
+    # -m に、ヒアドキュメントを除いた跡の印と同じ文字列を書いても、後ろのコマンドの本文をメッセージと取り違えない
+    f"git commit -m 'bad <<HEREDOC' && cat <<EOF > f\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    f"git commit -m 'bad \0HEREDOC\0' && cat <<EOF > f\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    # -m と一緒に渡した、メッセージを読まないヒアドキュメント (標準入力) の本文は、メッセージではない
+    f"git commit -m bad -- f <<EOF\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    f"git commit -m bad <<EOF\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    "git commit -F -<<'EOF'\nbad\nEOF",
+    # 語につながったヒアドキュメントの印を、オプション (-C など、検査しない形) の文字と読まない
+    f"git commit -m bad -a<<EOF\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF",
+    "git commit -m bad -v<<EOF\nx\nEOF",
+    # -m を 2 つ渡すと段落としてつながり、subject は 1 つ目の -m (bad) になる
+    f"git commit -m bad -m \"$(cat <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF\n)\"",
+    "git commit -F /dev/stdin <<'EOF'\nbad\nEOF",
+    # 行の継続の次の行の -m を、前のヒアドキュメントの本文として消さない
+    "cat <<A >f; git commit \\\n-m bad\nA",
+    "cat <<A >f; git commit -a \\\n-m bad\nq\nA",
+    f"cat <<A >f; git commit \\\n-F - <<B\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nA\nbad\nB",
+    "git commit -F - <<B \\\n-a\nbad\nB",
+    # git commit より前の同じ行の開始の本文を、commit のヒアドキュメントの本文と取り違えない
+    f"cat <<A > n; git commit -F - <<B\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nA\nbad\nB",
+    f"git add a <<'EOF' && git commit -F - <<'EOF'\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF\nbad\nEOF",
+    # 2 つ目のヒアドキュメント (EOF) の本文を、番号で引く。1 つ目 (A) は --author の値でメッセージではない
+    f'git commit --author "$(cat <<A\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nA\n)" -m "$(cat <<\'EOF\'\nbad\nEOF\n)"',
+    f"git commit --author \"$(cat <<A\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nA\n)\" -F - <<'EOF'\nbad\nEOF",
+    # -m 以外の値の中のヒアドキュメントは、メッセージではない
+    f'git commit --author "$(cat <<EOF\n{GOOD_SUBJECT}\n\n{GOOD_BODY}\nEOF\n)" -m bad',
+    # シェルは NUL を受け取れないので、NUL をはさんでも同じコマンドとして検査する
+    "git\0 commit -m bad",
+    "git commit\0 -m bad",
 )
 
 # メッセージを変えない、またはエディタで書くため検査しない commit
@@ -120,6 +176,12 @@ NOT_COMMIT_CASES: Final = (
 
 # subject の文字数の目安 (rules/commit-subject.md)。これを超えると systemMessage で知らせる
 MAX_SUBJECT_LEN: Final = 50
+# ファイル名の上限 (255 バイト) を超えるスコープ。同じ名前のディレクトリを探しても落ちないこと
+LONG_SCOPE: Final = "s" * 300
+# 直下のディレクトリとして調べない (プロジェクトの外を指しうる) スコープ
+OUTSIDE_SCOPES: Final = ("..", "/usr", "a/..")
+# ヒアドキュメント 1 つの印に入る NUL の数 (前と後ろ)
+NULS_PER_PLACEHOLDER: Final = 2
 
 
 class CommitMessageTest(ProjectTestCase):
@@ -170,11 +232,26 @@ class CommitMessageTest(ProjectTestCase):
             with self.subTest(command=command):
                 self.assertIn(expected, self.reason(command))
 
+    def test_long_value_is_truncated(self) -> None:
+        """止める理由に入れる subject は、上限の長さで切ってから書く"""
+        prefix = "x"
+        reason = self.reason(f"git commit -m '{prefix * LONG_VALUE_CHARS}' -m '{GOOD_BODY}'")
+        self.assertIn(f"{prefix * MAX_QUOTED_CHARS!r}{TRUNCATED_MARK}", reason)
+        self.assertNotIn(prefix * (MAX_QUOTED_CHARS + 1), reason)
+
     def test_scope_directory_hint(self) -> None:
         """ラベルに無いスコープと同じ名前のディレクトリが直下にあれば、ラベルの追加を案内する"""
         (self.project / "api").mkdir()
         reason = self.reason(f"git commit -m '#12 feat: 検査を足す (api)' -m '{GOOD_BODY}'")
-        self.assertIn("直下に api/ があります", reason)
+        self.assertIn("直下に 'api/' があります", reason)
+
+    def test_scope_outside_project(self) -> None:
+        """プロジェクトの外を指しうるスコープと、長すぎるスコープでは、ディレクトリを案内せずに止める"""
+        for scope in (*OUTSIDE_SCOPES, LONG_SCOPE):
+            with self.subTest(scope=scope):
+                reason = self.reason(f"git commit -m '#12 feat: 検査を足す ({scope})' -m '{GOOD_BODY}'")
+                self.assertIn("スコープ", reason)
+                self.assertNotIn("直下に", reason)
 
     def test_long_subject(self) -> None:
         """subject が長いときは通すが、systemMessage で知らせる"""
@@ -206,6 +283,25 @@ class CommitMessageWithoutLabelsTest(ProjectTestCase):
         for labels in cases:
             with self.subTest(labels=labels):
                 self.assertIn("ラベルの表を読み取れませんでした", self.run_commit(labels))
+
+
+class StripHeredocsTest(unittest.TestCase):
+    """strip_heredocs を直接呼んで、印を利用者の文字と取り違えないことを確かめる (入口を通さないときの守り)"""
+
+    def test_user_marks_are_removed(self) -> None:
+        command = "git commit -m 'bad \0 0\0 ' -F -<<EOF\nbody\nEOF\n"
+        stripped = strip_heredocs(command, find_heredocs(command), 0)
+        # 印は置き換えた 1 つだけで、前後に空白のある独立した語になる
+        self.assertEqual(stripped.count(NUL), NULS_PER_PLACEHOLDER)
+        self.assertIn(f" {NUL}0{NUL} ", stripped)
+        self.assertNotIn("body", stripped)
+
+    def test_unknown_placeholder_is_not_checked(self) -> None:
+        """一覧に無い番号の印は、本文が分からないので、メッセージを返さない (検査せずに通す)"""
+        placeholder = f" {NUL}0{NUL} "
+        for args in (["-m", placeholder], ["-m", "ok", "-m", placeholder], ["-F", "-", placeholder.strip()]):
+            with self.subTest(args=args):
+                self.assertIsNone(extract_message("", [], args))
 
 
 if __name__ == "__main__":

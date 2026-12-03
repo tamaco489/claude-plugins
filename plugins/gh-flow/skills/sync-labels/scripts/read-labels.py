@@ -20,7 +20,7 @@ from typing import Final
 # このファイルは <プラグイン>/skills/sync-labels/scripts/ にあり、<プラグイン>/hooks/ はそこから ../../../hooks
 sys.path.insert(0, str((Path(__file__).resolve().parent / "../../../hooks").resolve()))
 
-from _github_rules import LABELS_PATH, read_labels, use_utf8_output
+from _github_rules import LABELS_PATH, quote_value, read_labels, use_utf8_output
 
 # GitHub のラベル説明の上限
 MAX_DESCRIPTION: Final = 100
@@ -43,7 +43,7 @@ def main() -> int:
     labels = [label._replace(description=label.description.replace(BACKTICK, "")) for label in read_labels(path)]
     too_long = next((label for label in labels if len(label.description) > MAX_DESCRIPTION), None)
     if too_long is not None:
-        print(f"説明が {MAX_DESCRIPTION} 文字を超えています: {too_long.name!r}", file=sys.stderr)
+        print(f"説明が {MAX_DESCRIPTION} 文字を超えています: {quote_value(too_long.name)}", file=sys.stderr)
         return EXIT_FAILURE
 
     if not labels:
