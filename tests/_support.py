@@ -91,6 +91,15 @@ BASH_TOOL: Final = "Bash"
 # aws-guard が止めるときの、stderr の文言に含まれる語
 AWS_GUARD_MARKER: Final = "aws-guard"
 
+# 止める文言に入れる外の値を切る長さ (文字数) と、切ったことを示す、repr の後ろの印。
+# gh-flow の _github_rules.quote_value と aws-guard の _aws_guard.quote_value の両方がこの値を使う
+MAX_QUOTED_CHARS: Final = 200
+TRUNCATED_MARK: Final = "…"
+# 切ることを確かめるために渡す、長い値の長さ (文字数)
+LONG_VALUE_CHARS: Final = 100_000
+# 長い値を渡したときの、文言の全体の長さの上限 (値を切った分と、決まった文言の分。大きめに取る)
+MAX_TRUNCATED_OUTPUT_CHARS: Final = 1_000
+
 # プロジェクトに置く、gh-flow のラベルの表と設定、aws-guard の設定
 LABELS_PATH: Final = Path(".claude/rules/github/labels.md")
 GH_FLOW_CONFIG_PATH: Final = Path(".claude/gh-flow.json")

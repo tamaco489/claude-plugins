@@ -17,7 +17,7 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 | `terraform` / `tofu`    | `apply` `destroy` `import` `taint` `untaint` `force-unlock`、`state rm/mv/push/replace-provider`   | `init` `plan` `fmt` `validate` `output` `show` `state list` など      |
 | `cdk` / `sam`           | `cdk deploy/destroy/bootstrap`、`sam deploy/delete/sync`                                           | `cdk diff` `cdk synth` など                                           |
 | `aws` CLI               | 読み取り以外のすべて                                                                               | `describe-*` `list-*` `get-*` などの読み取り                          |
-| `docker`                | `docker push`、`docker image push` (`--context` `-H` などのグローバルオプションの後ろも見る)       | それ以外                                                              |
+| `docker`                | `docker push`、`docker image push` (`--context` `-H` `-Dc` などのグローバルオプションの後ろも見る) | それ以外                                                              |
 | AWS MCP の `run_script` | `call_boto3` の読み取り以外の操作、`operation_name` を文字列で書いていないもの、`aws_mcp` のヘルパ | `Describe*` `List*` `Get*` などの読み取り、`aws_mcp.search_functions` |
 | 設定で指定したもの      | `just` のレシピ、スクリプト                                                                        | —                                                                     |
 
@@ -62,7 +62,7 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 | `hooks/block-aws-changes.py` | hook の入口。`python3 -E -s` で起動し、`_aws_guard.py` を読んで呼ぶだけ |
 | `hooks/_aws_guard.py`        | 検査の本体 (上の「止めるもの・通すもの」)                               |
 
-止めるときは、止めた操作を stderr に書き、終了コード 2 で終わる。止めた操作は、制御文字 (ESC、改行など) をエスケープし、クォートで囲んで書く。
+止めるときは、止めた操作を stderr に書き、終了コード 2 で終わる。止めた操作は、200 文字を超える分を切り、制御文字 (ESC、改行など) をエスケープし、クォートで囲んで書く。
 
 ## プロジェクトの設定
 
@@ -79,6 +79,9 @@ AWS を変更する操作を、Claude が実行しないように PreToolUse の
 | ------------------- | ----------------------------------------------------------------------------- |
 | `deny_just_recipes` | 止める `just` のレシピ名。`infra::apply` のようにモジュールを付けた形も止める |
 | `deny_scripts`      | 止めるスクリプトのファイル名。どのディレクトリから実行しても止める            |
+
+- 設定が JSON として壊れている、入れ子が深すぎて読めない、または辞書でないときは、`deny_just_recipes` と `deny_scripts` は効かない (設定が無いときと同じ)。`terraform apply` などの組み込みの検査は残る
+- 値の形が違うときは、使える文字列だけを残す (文字列 1 つは 1 件の一覧として扱い、リストの中の文字列でない要素は無視する)
 
 ## 必要なもの
 
