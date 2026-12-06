@@ -23,7 +23,7 @@ set -uo pipefail
 # renovate: datasource=npm depName=@biomejs/biome
 BIOME_VERSION="2.6.9"
 # renovate: datasource=npm depName=prettier
-PRETTIER_VERSION="3.10.1"
+PRETTIER_VERSION="3.10.2"
 
 # 使ってよい能力の一覧
 CAPABILITIES="scripts/mod-capabilities.json"
