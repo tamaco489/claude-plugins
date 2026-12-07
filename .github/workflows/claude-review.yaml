@@ -46,7 +46,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
+      - uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1.0.294
         env:
           # Claude Code が起動するコマンド (Bash、hook) の環境から、秘密 (CLAUDE_CODE_OAUTH_TOKEN など) を除く。
           # GitHub のトークンは残るので gh pr diff は動く。action は allowed_non_write_users のときしか自分では付けない
