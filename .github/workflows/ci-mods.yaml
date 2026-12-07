@@ -18,7 +18,7 @@ concurrency:
 env:
   # 検査に使う Claude Code の版。mod の API は版で変わるため固定する
   # renovate: datasource=npm depName=@anthropic-ai/claude-code
-  CLAUDE_CODE_VERSION: 2.1.334
+  CLAUDE_CODE_VERSION: 2.1.336
 
 jobs:
   check:
