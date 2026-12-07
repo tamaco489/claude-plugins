@@ -21,7 +21,7 @@ set -uo pipefail
 # 版は Renovate が上げる (renovate.json)。直前の行の `# renovate:` の注釈で、どこから版を引くかを伝えている
 # 脆弱性は scripts/check-npm-vulns.py が、同じ注釈を読んで週に 1 回調べる
 # renovate: datasource=npm depName=@biomejs/biome
-BIOME_VERSION="2.6.9"
+BIOME_VERSION="2.6.10"
 # renovate: datasource=npm depName=prettier
 PRETTIER_VERSION="3.10.1"
 
