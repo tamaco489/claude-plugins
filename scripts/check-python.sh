@@ -17,7 +17,7 @@ set -euo pipefail
 # renovate: datasource=pypi depName=ruff
 RUFF_VERSION="0.17.7"
 # renovate: datasource=pypi depName=mypy
-MYPY_VERSION="2.4.1"
+MYPY_VERSION="2.5.0"
 # プラグインが動く最低の Python。pyproject.toml の target-version / python_version (3.12) と揃える
 # CI で使う版を決めるため、パッチ版まで固定する。Renovate は 3.12 系のパッチ版だけを上げる
 # 脆弱性は scripts/check-python-vulns.py が週に 1 回調べる
