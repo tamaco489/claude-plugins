@@ -6,11 +6,12 @@ A Claude Code plugin marketplace by tamaco489.
 
 ## Plugins
 
-| Plugin                                              | Description                                                                                      |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [gh-flow](../plugins/gh-flow/README.md)             | Hooks that enforce commit, Issue, and PR conventions, and skills to create them                  |
-| [aws-guard](../plugins/aws-guard/README.md)         | Hooks that stop Claude from running operations that change AWS                                   |
-| [effort-router](../plugins/effort-router/README.md) | A mod that picks the main conversation's reasoning effort for each turn, keeping the model fixed |
+| Plugin                                                        | Description                                                                                      |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [gh-flow](../plugins/gh-flow/README.md)                       | Hooks that enforce commit, Issue, and PR conventions, and skills to create them                  |
+| [aws-guard](../plugins/aws-guard/README.md)                   | Hooks that stop Claude from running operations that change AWS                                   |
+| [effort-router](../plugins/effort-router/README.md)           | A mod that picks the main conversation's reasoning effort for each turn, keeping the model fixed |
+| [multi-session-flow](../plugins/multi-session-flow/README.md) | Skills that split roles across several sessions to carry work from an Issue to a PR              |
 
 The plugin documents are written in Japanese.
 
@@ -40,7 +41,8 @@ To pin them in a project, add the following to that project's `.claude/settings.
   "enabledPlugins": {
     "gh-flow@tamaco489": true,
     "aws-guard@tamaco489": true,
-    "effort-router@tamaco489": true
+    "effort-router@tamaco489": true,
+    "multi-session-flow@tamaco489": true
   }
 }
 ```

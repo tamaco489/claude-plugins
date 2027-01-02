@@ -19,6 +19,11 @@
       "name": "effort-router",
       "source": "./plugins/effort-router",
       "description": "モデルは固定したまま、メインの会話のエフォートをターンごとに自動で決める mod"
+    },
+    {
+      "name": "multi-session-flow",
+      "source": "./plugins/multi-session-flow",
+      "description": "複数の Claude Code のセッションに役割を分け、Issue から PR までを続けて進めるスキル"
     }
   ]
 }
