@@ -1,0 +1,8 @@
+{
+  "merge": "user",
+  "sessions": {
+    "main-session": { "roles": ["conductor"] },
+    "sub-session-A": { "roles": ["implementer"] },
+    "sub-session-B": { "roles": ["reviewer", "researcher"] }
+  }
+}

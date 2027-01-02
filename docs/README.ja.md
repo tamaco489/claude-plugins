@@ -6,11 +6,12 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。
 
 ## プラグイン
 
-| プラグイン                                          | 内容                                                                         |
-| --------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [gh-flow](../plugins/gh-flow/README.md)             | コミット・Issue・PR の規約の検査と、作成を進めるスキル                       |
-| [aws-guard](../plugins/aws-guard/README.md)         | AWS を変更する操作を Claude が実行しないように止める hooks                   |
-| [effort-router](../plugins/effort-router/README.md) | モデルは固定したまま、メインの会話のエフォートをターンごとに自動で決める mod |
+| プラグイン                                                    | 内容                                                                         |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| [gh-flow](../plugins/gh-flow/README.md)                       | コミット・Issue・PR の規約の検査と、作成を進めるスキル                       |
+| [aws-guard](../plugins/aws-guard/README.md)                   | AWS を変更する操作を Claude が実行しないように止める hooks                   |
+| [effort-router](../plugins/effort-router/README.md)           | モデルは固定したまま、メインの会話のエフォートをターンごとに自動で決める mod |
+| [multi-session-flow](../plugins/multi-session-flow/README.md) | 複数のセッションに役割を分け、Issue から PR までを続けて進めるスキル         |
 
 ## 導入
 
@@ -38,7 +39,8 @@ tamaco489 の Claude Code プラグインのマーケットプレイス。
   "enabledPlugins": {
     "gh-flow@tamaco489": true,
     "aws-guard@tamaco489": true,
-    "effort-router@tamaco489": true
+    "effort-router@tamaco489": true,
+    "multi-session-flow@tamaco489": true
   }
 }
 ```
