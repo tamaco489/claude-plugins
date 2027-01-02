@@ -1,0 +1,4 @@
+{
+  "name": "multi-session-flow",
+  "description": "複数の Claude Code のセッションに役割 (指揮・実装・レビュー・調査) を分け、Issue から PR までを続けて進めるスキル"
+}
