@@ -19,7 +19,8 @@
   - 2 回目以降は、前回の指摘の全文と、直した所
 - 必須の指摘がなくなったら、push と PR の作成を行い、`result.md` を書いて `conductor` に報告する
 - CI が失敗したら原因を調べて直し、もう一度レビューを受けてから push する
-- マージされたら、`git worktree remove` で worktree を、`git branch -d` でローカルのブランチを片付ける。未コミットの変更か、push していないコミットがあれば、消さずに `conductor` に伝える
+- CI がすべて通ったと伝えられたら、マージを待たずに `git worktree remove` で worktree を片付ける。未コミットの変更か、push していないコミットがあれば、消さずに `conductor` に伝える
+- マージされたら、`git branch -d` でローカルのブランチを消す。失敗したら、強制せずに `conductor` に伝える
 
 ## やらないこと
 

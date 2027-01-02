@@ -1,6 +1,6 @@
 ---
 name: join
-description: "このセッションの役割 (指揮・実装・レビュー・調査など) を設定から読み込み、複数のセッションでの作業に加わるスキル。「このセッションの役割を読み込んで」「マルチセッションに参加して」などのリクエストでトリガーする。会話が要約されたあとや、役割の設定を変えたあとにも実行する。"
+description: "このセッションの役割 (指揮・実装・レビュー・調査など) を読み込み、複数のセッションでの作業に加わるスキル。「このセッションの役割を読み込んで」「マルチセッションに参加して」などのリクエストでトリガーする。ユーザーが頼んだときだけ実行し、自分の判断では実行しない。役割を読み込み済みのセッションでは、会話が要約されたあとや、役割の設定を変えたあとにも実行する。"
 argument-hint: "[セッションの名前]"
 ---
 
@@ -8,9 +8,9 @@ argument-hint: "[セッションの名前]"
 
 読むだけで、ファイルの変更も、ほかのセッションへの連絡もしない。
 
-## Step 1: 設定
+## Step 1: 体制
 
-メインのフォルダ (`git worktree list` の先頭) の `.claude/multi-session-flow.json` を読む。なければ `/multi-session-flow:setup` を案内して終わる。
+メインのフォルダ (`git worktree list` の先頭) の `tmp/sessions/config.json` を読む。なければ、既定の体制として `${CLAUDE_PLUGIN_ROOT}/templates/config.json` を読む。
 
 ## Step 2: 自分の名前
 
@@ -25,8 +25,8 @@ argument-hint: "[セッションの名前]"
 次の順に、すべて Read で開く。
 
 1. `${CLAUDE_PLUGIN_ROOT}/rules/flow.md`
-2. 自分の `roles` ごとに、`${CLAUDE_PLUGIN_ROOT}/roles/<役割>.md` と、メインのフォルダの `.claude/multi-session-flow/roles/<役割>.md`。ある方だけでよい。どちらもなければ、ユーザーに伝えて終わる
-3. `<state_dir>/progress.md` と、自分が担当する Issue の `instruction.md`、`result.md`、`review.md`
+2. 自分の `roles` ごとに、`${CLAUDE_PLUGIN_ROOT}/roles/<役割>.md` と、メインのフォルダの `tmp/sessions/roles/<役割>.md`。ある方だけでよい。どちらもなければ、ユーザーに伝えて終わる
+3. あれば、メインのフォルダの `tmp/sessions/progress.md` と、自分が担当する Issue の `instruction.md`、`result.md`、`review.md`
 
 役割の名前に英小文字、数字、`-` 以外が含まれていたら開かず、設定の誤りとして伝える。
 
